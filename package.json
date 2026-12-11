@@ -1,0 +1,21 @@
+{
+  "name": "spec",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./jsx-runtime": "./src/jsx-runtime.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.tsx",
+    "typecheck": "tsc --noEmit",
+    "minesweeper": "tsx src/cli.ts minesweeper.tsx minesweeper.html",
+    "minesweeper:broken": "tsx src/cli.ts minesweeper.tsx minesweeper.broken.html"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "playwright": "^1.66.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

@@ -65,8 +65,10 @@ A pattern is JSX that describes what part of the DOM looks like.
 - **Nesting means descendant, not direct child.** `<a><b/></a>` matches
   `<a><c><b/></c></a>`, the same way CSS's descendant combinator works.
 - **The root is the subject.** A match is the outermost element of the pattern.
-  `find`, `findAll` and `click` all refer to that element. Nesting compiles to
-  `:has(...)`, e.g. `a:has(b)`, not to the descendant combinator `a b`.
+  `find`, `findAll` and `click` all refer to that element. (Implemented by
+  matching the root with CSS, then checking children against its descendants
+  in JS. That's equivalent to `a:has(b)`, and variables can be read from any
+  level.)
 - **`findAll` returns distinct variable bindings**, not elements. Duplicates are
   removed.
 - **Values are always quoted and escaped** when compiled to CSS (`[data-x="3"]`).
@@ -102,7 +104,7 @@ A pattern is JSX that describes what part of the DOM looks like.
 - Two queries can see different moments if the app changes in between. In
   practice that's fine because actions wait for the page to settle.
 - **Matching runs in the browser.** Node sends the pattern as plain data
-  (matchers are a fixed set, e.g. `within` → `{kind: "within", lo, hi}`). The
+  (matchers are a fixed set, e.g. `within(2, 4)` → `{$within: [2, 4]}`). The
   matching code runs in the page as a Playwright custom selector engine, and
   handles CSS, numbers and nesting there. `click` finds and clicks the matched
   element in one step.
@@ -115,9 +117,7 @@ A pattern is JSX that describes what part of the DOM looks like.
     `find(and(around(o), open))` doesn't mean "all neighbours are open". It is
     true as soon as `o` itself is open.
 - `findAll(p)`: every binding of `p`'s free variables that matches, e.g.
-  `findAll(cell.init)` gives `[{x, y}, ...]`.
-- Specs can define their own derived queries (`neighbours`, `empty`, `reveal`)
-  as plain functions over `find`. These are oracles, not actions.
+  `findAll(and(cell, init))` gives `[{x, y}, ...]`.
 
 ## Actions (async)
 
@@ -126,6 +126,9 @@ A pattern is JSX that describes what part of the DOM looks like.
 - **What "settled" means:** after the action, the runner waits until there have
   been no DOM mutations for 100ms (watched with a MutationObserver). If that
   hasn't happened after 5s, the run fails with a timeout.
+- `await rightClick(p)`: the same as `click`, with the right mouse button. The
+  browser fires `contextmenu` (not `click`), e.g. to flag a cell. Same
+  exactly-one rule, same settle wait, same `{ wait }` option.
 - **Overriding the wait:** `await click(p, { wait: 500 })` makes that one
   action wait for 500ms without mutations, e.g. for an animation. It's an
   escape hatch, not the norm.
@@ -154,8 +157,21 @@ A pattern is JSX that describes what part of the DOM looks like.
 - Prefer inline code with no helpers. Patterns are the only shared vocabulary.
 - (`pre(...)` is a wrapper because TS doesn't allow decorators on plain functions.)
 
+## Running
+
+- A spec file exports its behaviours. Every exported behaviour runs against
+  the app: `npx tsx src/cli.ts minesweeper.tsx minesweeper.html [--runs N]`
+  (20 runs by default).
+- The report gives each behaviour's passed, skipped and failed counts. Failures
+  are grouped by assertion line and show:
+  - the spec line that failed,
+  - the variable values each behaviour was running with (`in expand with c = {...}`),
+  - any JS errors the page threw.
+  The exit code is 1 if anything failed.
+- A behaviour where every run was skipped is reported as `?`, because nothing
+  was actually checked.
+
 ## Open
 
-- How behaviours are grouped and run (one app = one module of behaviours?)
 - Inputs (`input({default})`): still part of the model, but unused in minesweeper right now.
-- Other actions (`type`, right-click to flag, ...).
+- Other actions (`type`, ...).
