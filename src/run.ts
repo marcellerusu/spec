@@ -1,5 +1,5 @@
 import { chromium, selectors } from 'playwright'
-import { ENGINE, Failure, Skip, isBehaviour, setPage, type Behaviour, type Where } from './runtime.ts'
+import { ENGINE, Failure, Skip, isBehaviour, setPage, start, type Behaviour, type Where } from './runtime.ts'
 
 export type FailureReport = {
   message: string
@@ -9,7 +9,15 @@ export type FailureReport = {
   count: number
 }
 
-export type Result = { name: string; passed: number; skipped: number; failed: number; failures: FailureReport[] }
+export type Result = {
+  name: string
+  passed: number
+  skipped: number
+  failed: number
+  failures: FailureReport[]
+  /** why runs were skipped, with how many runs each */
+  skips: { reason: string; count: number }[]
+}
 
 let registered = false
 
@@ -29,17 +37,20 @@ export async function run(module: Record<string, unknown>, url: string, { runs =
   const results: Result[] = []
   try {
     for (const [name, behaviour] of behaviours) {
-      const result: Result = { name, passed: 0, skipped: 0, failed: 0, failures: [] }
+      const result: Result = { name, passed: 0, skipped: 0, failed: 0, failures: [], skips: [] }
       for (let i = 0; i < runs; i++) {
         pageErrors = []
         await page.goto(url)
         setPage(page)
         try {
-          await behaviour()
+          await start(behaviour)
           result.passed++
         } catch (e) {
           if (e instanceof Skip) {
             result.skipped++
+            const same = result.skips.find((s) => s.reason === e.message)
+            if (same) same.count++
+            else result.skips.push({ reason: e.message, count: 1 })
             continue
           }
           result.failed++
@@ -65,10 +76,11 @@ export function report(results: Result[]): string {
     const mark = r.failed ? '✗' : r.passed ? '✓' : '?'
     out.push(`${mark} ${r.name}: ${r.passed} passed, ${r.skipped} skipped, ${r.failed} failed`)
     if (!r.failed && !r.passed) out.push(`    every run was skipped, so nothing was checked`)
+    for (const s of r.skips) out.push(`    skipped: ${s.reason}${s.count > 1 ? ` (${s.count} runs)` : ''}`)
     for (const f of r.failures) {
       out.push(`    ${f.message}${f.count > 1 ? ` (${f.count} runs)` : ''}`)
       if (f.where) out.push(`      at ${f.where.file}:${f.where.line}`, `        ${f.where.code}`)
-      for (const t of f.trail) out.push(`      in ${t.name} with c = ${JSON.stringify(t.c)}`)
+      for (const t of f.trail) out.push(`      in ${t.name} with ${JSON.stringify(t.c)}`)
       for (const e of f.pageErrors) out.push(`      page error: ${e}`)
     }
   }

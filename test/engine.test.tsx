@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { chromium, selectors, type Browser, type Page } from 'playwright'
-import { and, click, find, findAll, num, pattern, pre, rightClick, str, within } from 'spec'
-import { ENGINE, Failure, Skip, setPage } from '../src/runtime.ts'
+import { and, assert as check, assume, click, forAll, none, num, pattern, pre, rightClick, some, str, when, within } from 'spec'
+import { ENGINE, Failure, Skip, find, findAll, perform, setPage, start } from '../src/runtime.ts'
 
 let browser: Browser
 let page: Page
@@ -120,15 +120,19 @@ describe('variables', () => {
 describe('click', () => {
   test('needs exactly one match', async () => {
     await html(`<button data-x="1" data-y="1"></button><button data-x="1" data-y="1"></button>`)
-    await assert.rejects(click(cell({ x: 1, y: 1 })), (e) => e instanceof Failure && /found 2/.test(e.message))
-    await assert.rejects(click(cell({ x: 9, y: 9 })), (e) => e instanceof Failure && /found 0/.test(e.message))
+    await assert.rejects(perform(click(cell({ x: 1, y: 1 }))), (e) => e instanceof Failure && /found 2/.test(e.message))
+    await assert.rejects(perform(click(cell({ x: 9, y: 9 }))), (e) => e instanceof Failure && /found 0/.test(e.message))
   })
 
   test('waits for delayed DOM updates to settle', async () => {
     await html(`<button data-x="0" data-y="0" data-state="init"
       onclick="setTimeout(() => this.dataset.state = 'open', 50)"></button>`)
-    await click(cell({ x: 0, y: 0 }))
+    await perform(click(cell({ x: 0, y: 0 })))
     assert.equal(await find(and(cell({ x: 0, y: 0 }), open)), true)
+  })
+
+  test('a pattern with free variables is an error when the command is built', () => {
+    assert.throws(() => click(cell), /free variables/)
   })
 })
 
@@ -137,34 +141,92 @@ describe('rightClick', () => {
     await html(`<button data-x="0" data-y="0" data-state="init"
       onclick="this.dataset.state = 'open'"
       oncontextmenu="event.preventDefault(); this.dataset.state = 'flagged'"></button>`)
-    await rightClick(cell({ x: 0, y: 0 }))
+    await perform(rightClick(cell({ x: 0, y: 0 })))
     assert.equal(await find(and(cell({ x: 0, y: 0 }), <any data-state="flagged" />)), true)
   })
 
   test('needs exactly one match', async () => {
     await html(``)
-    await assert.rejects(rightClick(cell({ x: 0, y: 0 })), (e) => e instanceof Failure && /rightClick: .*found 0/.test(e.message))
+    await assert.rejects(perform(rightClick(cell({ x: 0, y: 0 }))), (e) => e instanceof Failure && /rightClick: .*found 0/.test(e.message))
+  })
+})
+
+describe('conditions', () => {
+  test('some / none', async () => {
+    await html(`<b data-x="1" data-y="1" data-state="open"></b>`)
+    await perform(check(some(open)), check(none(<any data-state="init" />)))
+    await assert.rejects(perform(check(none(open))), Failure)
+  })
+
+  test('an assert failure points at its spec line', async () => {
+    await html(``)
+    const cmd = check(some(open))
+    await assert.rejects(perform(cmd), (e) => e instanceof Failure && e.where?.file === 'test/engine.test.tsx' && e.where.code === 'const cmd = check(some(open))')
+  })
+
+  test('forAll and when read the page when they are reached, not when built', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init" onclick="this.dataset.state = 'open'"></button>
+      <b data-x="1" data-y="0" data-state="init"></b>`)
+    const seen: unknown[] = []
+    await perform(
+      click(cell({ x: 0, y: 0 })),
+      forAll(and(cell, open), (o) => when(some(cell(o)), (seen.push(o), []))),
+    )
+    assert.deepEqual(seen, [{ x: 0, y: 0 }])
+  })
+
+  test('a failure inside forAll names the binding', async () => {
+    await html(`<b data-x="0" data-y="0" data-state="open" data-z="1"></b><b data-x="1" data-y="0" data-state="open"></b>`)
+    await assert.rejects(
+      perform(forAll(and(cell, open), (o) => check(some(and(cell(o), <any data-z="1" />))))),
+      (e) => e instanceof Failure && JSON.stringify(e.trail) === JSON.stringify([{ name: 'forAll <any data-x={x} data-y={y} data-state="open" />', c: { x: 1, y: 0 } }]),
+    )
   })
 })
 
 describe('pre', () => {
-  test('picks values from the page when not given', async () => {
-    await html(`<b data-x="4" data-y="5" data-state="open"></b>`)
-    let seen: unknown
-    await pre(and(cell, open), async (c) => void (seen = c))()
-    assert.deepEqual(seen, { x: 4, y: 5 })
+  const ok = <any data-ok="yes" />
+
+  test('only picks values whose leading assumes hold', async () => {
+    await html(`<b data-x="1" data-y="0"></b><b data-x="2" data-y="0" data-ok="yes"></b><b data-x="3" data-y="0"></b>`)
+    const b = pre(cell, (c) => [assume(some(and(cell(c), ok))), check(some(and(cell(c), ok)))])
+    for (let i = 0; i < 10; i++) await start(b)
   })
 
-  test('skips when nothing matches', async () => {
+  test('skips with a reason when nothing matches', async () => {
     await html(``)
-    await assert.rejects(pre(cell, async () => {})(), Skip)
+    await assert.rejects(start(pre(cell, () => [])), (e) => e instanceof Skip && /nothing on the page matches/.test(e.message))
   })
 
-  test('a given value is re-checked, and a failed child assume skips the parent', async () => {
-    await html(`<b data-x="1" data-y="1" data-state="init"></b>`)
-    const child = pre(and(cell, open), async () => {})
-    const parent = pre(cell, async (c) => child(c))
-    await assert.rejects(parent(), Skip)
+  test('skips with the failing assume when no value passes', async () => {
+    await html(`<b data-x="1" data-y="0"></b>`)
+    await assert.rejects(start(pre(cell, (c) => [assume(some(and(cell(c), ok)))])), (e) => e instanceof Skip && /passes its assumes.*engine\.test\.tsx/.test(e.message))
+  })
+
+  test('an assume after another command is an error', async () => {
+    await html(`<b data-x="1" data-y="0"></b>`)
+    const b = pre(cell, (c) => [check(some(cell(c))), assume(some(cell(c)))])
+    await assert.rejects(start(b), (e) => e instanceof Failure && /only allowed at the start/.test(e.message))
+  })
+
+  test('an assume inside when is an error', async () => {
+    await html(`<b data-x="1" data-y="0"></b>`)
+    const b = pre(cell, (c) => [when(some(cell(c)), assume(some(cell(c))))])
+    await assert.rejects(start(b), (e) => e instanceof Failure && /only allowed at the start/.test(e.message))
+  })
+
+  test('a leading call with given values is part of the guard', async () => {
+    await html(`<b data-x="1" data-y="0" data-state="init"></b><b data-x="2" data-y="0" data-state="open"></b>`)
+    const child = pre(and(cell, open), () => [])
+    const parent = pre(cell, (c) => [child(c), check(some(and(cell(c), open)))])
+    for (let i = 0; i < 10; i++) await start(parent)
+  })
+
+  test('a later call re-checks its guard, and a failure there skips the parent', async () => {
+    await html(`<button data-x="1" data-y="0" data-state="init" onclick="this.dataset.state = 'flagged'"></button>`)
+    const child = pre(and(cell, open), () => [])
+    const parent = pre(cell, (c) => [click(cell(c)), child(c)])
+    await assert.rejects(start(parent), (e) => e instanceof Skip && /assume failed in/.test(e.message))
   })
 })
 
@@ -172,7 +234,9 @@ describe('pre', () => {
 if (false as boolean) {
   const around = ({ x, y }: { x: number; y: number }) => <any data-x={within(x - 1, x + 1)} data-y={y} />
   // @ts-expect-error a computed pattern is a plain function, not a pattern
-  findAll(around)
+  some(around)
   // @ts-expect-error every variable must be given when filling a pattern
-  findAll(cell({ x: 1 }))
+  some(cell({ x: 1 }))
+  // @ts-expect-error a behaviour's body is built synchronously, not awaited
+  pre(cell, async () => [])
 }

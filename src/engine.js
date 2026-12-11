@@ -1,7 +1,7 @@
 // Runs in the browser. Plain JS on purpose: its source is sent to the page as-is.
 // It's used two ways:
 //   - as a Playwright selector engine (query/queryAll), so `click` gets real clicks
-//   - through page.evaluate (findAll), to read variable values back
+//   - through page.evaluate (findAll, check), to read variable values back and test conditions
 (() => {
   const NUM = /^-?\d+(\.\d+)?$/
 
@@ -59,5 +59,7 @@
       for (const { b } of matches(document, node)) seen.set(key(b), b)
       return [...seen.values()]
     },
+    // [{kind: 'some' | 'none', node}] -> [boolean]
+    check: (conds) => conds.map((c) => matches(document, c.node).length > 0 === (c.kind === 'some')),
   }
 })()

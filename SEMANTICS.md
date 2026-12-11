@@ -27,7 +27,6 @@ asserts "not `init`", so a flagged cell may stop the cascade or may not.
   failed. The LLM uses that report to fix the app, and the loop repeats until
   every behaviour passes. Reproducing a specific random layout is not a goal
   for now.
-- How often `assume` throws runs away is a problem for later.
 
 ## Principle: state lives in the DOM
 
@@ -60,16 +59,16 @@ A pattern is JSX that describes what part of the DOM looks like.
     range. Ranges are never expanded into lists of values. Revisit only if this
     turns out to be slow.
 - **Bounds come for free.** A coordinate that isn't on the board simply never
-  matches, so `!find(...)` is naturally safe at the edges.
+  matches, so `none(...)` is naturally safe at the edges.
 - **Children are not constrained.** A pattern with no children says nothing about the element's contents.
 - **Nesting means descendant, not direct child.** `<a><b/></a>` matches
   `<a><c><b/></c></a>`, the same way CSS's descendant combinator works.
 - **The root is the subject.** A match is the outermost element of the pattern.
-  `find`, `findAll` and `click` all refer to that element. (Implemented by
+  `some`, `none`, `forAll` and `click` all refer to that element. (Implemented by
   matching the root with CSS, then checking children against its descendants
   in JS. That's equivalent to `a:has(b)`, and variables can be read from any
   level.)
-- **`findAll` returns distinct variable bindings**, not elements. Duplicates are
+- **`forAll` iterates distinct variable bindings**, not elements. Duplicates are
   removed.
 - **Values are always quoted and escaped** when compiled to CSS (`[data-x="3"]`).
 - **Patterns compose.** Small base patterns (`cell`, `init`, `open`, `mine`) are
@@ -83,8 +82,8 @@ A pattern is JSX that describes what part of the DOM looks like.
     variable must appear directly as an attribute value, so that it can be
     filled from the page. The check runs once, when the pattern is defined.
   - **A computed pattern is a plain function.** `around` uses `x - 1`, so it
-    is a plain function that returns a concrete pattern. `find`/`findAll`
-    only accept patterns, so `findAll(around)` is a **compile-time error**.
+    is a plain function that returns a concrete pattern. `some`/`none`/`forAll`
+    only accept patterns, so `some(around)` is a **compile-time error**.
   - **Types:** `pattern({x: num}, …)` infers `{x: number}`, Zod-style but
     much simpler. `Pattern<V>` carries its variables. A constant pattern is
     `Pattern<{}>`.
@@ -97,60 +96,80 @@ A pattern is JSX that describes what part of the DOM looks like.
     The runner fills them in by matching against the DOM. `and(cell, init)`
     with `cell` unapplied is still a pattern with free variables.
 
-## Queries (read-only, async, live DOM)
+## Behaviours are data
 
-- Queries are `await`ed and go straight to the live page (no page copy).
-  Each query is a round trip to the browser.
-- Two queries can see different moments if the app changes in between. In
-  practice that's fine because actions wait for the page to settle.
+- A behaviour's body doesn't run anything. It's a plain (synchronous) function
+  that **returns a list of commands**. An interpreter runs them later.
+- Because the body is data, the interpreter can look at it before running it.
+  That's how `assume` works (see below).
+- Every command records the spec line that built it, for error messages.
+- No `await` anywhere in a spec, so there's no forgotten-`await` mistake.
+- JS `for` and `if` can't be used to decide things about the page: the page
+  hasn't been read yet when the body is built. Use `forAll` and `when` instead.
+  (Proxies can't capture `if` or `x - 1`, so this can't be hidden.) Plain JS is
+  still fine for anything that doesn't depend on the page, e.g. `around(c)`.
+
+## Conditions
+
+- `some(p)`: some element matches `p`. `none(p)`: no element matches `p`.
+- They're data too, evaluated against the live page when the interpreter
+  reaches them.
+- `some` means "at least one". `none` is the only way to say "all": "every X
+  is Y" has to be written as "no X is not-Y". So `some(and(around(o), open))`
+  doesn't mean "all neighbours are open". It is true as soon as `o` itself is
+  open.
 - **Matching runs in the browser.** Node sends the pattern as plain data
   (matchers are a fixed set, e.g. `within(2, 4)` → `{$within: [2, 4]}`). The
   matching code runs in the page as a Playwright custom selector engine, and
-  handles CSS, numbers and nesting there. `click` finds and clicks the matched
-  element in one step.
-- Forgetting `await` is the spec author's mistake. The library doesn't guard
-  against it.
+  handles CSS, numbers and nesting there. Many conditions can be checked in one
+  round trip (the runner does this to check `assume`s for every candidate).
 
-- `find(p)`: does some element match `p`? `!find(p)`: no element matches.
-  - `find` means "at least one". `!find` is the only way to say "all" or
-    "none": "every X is Y" has to be written as "no X is not-Y". So
-    `find(and(around(o), open))` doesn't mean "all neighbours are open". It is
-    true as soon as `o` itself is open.
-- `findAll(p)`: every binding of `p`'s free variables that matches, e.g.
-  `findAll(and(cell, init))` gives `[{x, y}, ...]`.
+## Commands
 
-## Actions (async)
-
-- `await click(p)`: `p` must match exactly one element. Clicking it is the
-  action. The runner waits for the DOM to settle before carrying on.
-- **What "settled" means:** after the action, the runner waits until there have
-  been no DOM mutations for 100ms (watched with a MutationObserver). If that
-  hasn't happened after 5s, the run fails with a timeout.
-- `await rightClick(p)`: the same as `click`, with the right mouse button. The
+- `assume(cond)`, `assert(cond)`: see Behaviours.
+- `click(p)`: `p` must match exactly one element. Clicking it is the action.
+  The interpreter waits for the DOM to settle before carrying on. A `p` with
+  free variables is an error when the command is built.
+- **What "settled" means:** after the action, the interpreter waits until there
+  have been no DOM mutations for 100ms (watched with a MutationObserver). If
+  that hasn't happened after 5s, the run fails with a timeout.
+- `rightClick(p)`: the same as `click`, with the right mouse button. The
   browser fires `contextmenu` (not `click`), e.g. to flag a cell. Same
   exactly-one rule, same settle wait, same `{ wait }` option.
-- **Overriding the wait:** `await click(p, { wait: 500 })` makes that one
-  action wait for 500ms without mutations, e.g. for an animation. It's an
-  escape hatch, not the norm.
+- **Overriding the wait:** `click(p, { wait: 500 })` makes that one action
+  wait for 500ms without mutations, e.g. for an animation. It's an escape
+  hatch, not the norm.
+- `forAll(p, (v) => commands)`: for every binding of `p`'s free variables on
+  the page, run the commands. The bindings are read when `forAll` is reached
+  (after any earlier actions), and duplicates are removed.
+- `when(cond, ...commands)`: run the commands only if `cond` holds when it's
+  reached.
 - Why not Cypress/Playwright-style retrying assertions: an assertion like
-  `!find(p)` passes immediately on the old page, before the app has updated.
-  And assertions live inside loops and `if`s, so a single one can't be
+  `none(p)` passes immediately on the old page, before the app has updated.
+  And assertions live inside `forAll` and `when`, so a single one can't be
   retried on its own.
 
 ## Behaviours
 
-- `pre(pattern, body)` declares a behaviour. The pattern's variables are the
-  behaviour's free variables:
-  - **Not bound by the caller:** the runner picks one of the current matches
-    (generative testing).
-  - **Bound by the caller:** the pattern is checked again as an `assume`,
-    with a fresh query. Nothing is cached.
-- **A failed `assume` propagates upward.** If it fails in a child behaviour,
-  the whole run is skipped, including every parent. It's never a failure.
-- `assume(c)`: if false, this run is skipped (the input is discarded). It is not a failure.
-- `assert(c)`: if false, the test fails.
-- Behaviours call other behaviours and bind their variables. That's how
-  higher-level behaviours are built from lower-level ones.
+- `pre(pattern, (c) => commands)` declares a behaviour. The pattern says where
+  the behaviour's free variables come from: the runner lists every match.
+- **`assume`s are only allowed at the start**, before any other command
+  (including inside `when`/`forAll`). Anywhere else is a spec error, reported as
+  a failure at that line.
+- **Leading `assume`s are part of the guard.** Before running anything, the
+  interpreter builds the body for every match of the pattern and checks its
+  leading `assume`s against the page, all in one round trip. It then picks one
+  of the matches where they all hold. A behaviour is skipped only when no match
+  passes, and the skip says which `assume` failed most often.
+- `assert(cond)`: if false, the test fails.
+- **Calling a behaviour builds a command.** `child(c)` runs `child` with `c`
+  bound; `child()` lets the interpreter pick, as the runner does.
+  - **Bound by the caller:** the child's pattern is checked again, along with
+    its leading `assume`s. If that fails, the whole run is skipped, including
+    every parent. It's never a failure.
+  - If a behaviour *starts* by calling a child with bound values, the child's
+    guard is part of the parent's guard, so the parent only picks values the
+    child accepts.
 - Express recursion as an invariant over the DOM, not as a recursive call:
   "for every open cell X, if P then Q" chains outward by itself. It stops where
   P is false. There's no `seen` set and nothing that can fail to terminate.
@@ -165,9 +184,11 @@ A pattern is JSX that describes what part of the DOM looks like.
 - The report gives each behaviour's passed, skipped and failed counts. Failures
   are grouped by assertion line and show:
   - the spec line that failed,
-  - the variable values each behaviour was running with (`in expand with c = {...}`),
+  - the variable values each behaviour (and each `forAll`) was running with
+    (`in expand with {...}`),
   - any JS errors the page threw.
   The exit code is 1 if anything failed.
+- Skipped runs are grouped by reason (e.g. `nothing on the page matches ...`).
 - A behaviour where every run was skipped is reported as `?`, because nothing
   was actually checked.
 
