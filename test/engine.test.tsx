@@ -131,6 +131,34 @@ describe('click', () => {
     assert.equal(await find(and(cell({ x: 0, y: 0 }), open)), true)
   })
 
+  test('waits for timers the action starts, however long the DOM is quiet meanwhile', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init"
+      onclick="setTimeout(() => setTimeout(() => this.dataset.state = 'open', 200), 200)"></button>`)
+    await perform(click(cell({ x: 0, y: 0 })))
+    assert.equal(await find(and(cell({ x: 0, y: 0 }), open)), true)
+  })
+
+  test('waits for requests the action starts', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init"
+      onclick="fetch('data:,open').then((r) => r.text()).then((t) => this.dataset.state = t)"></button>`)
+    await perform(click(cell({ x: 0, y: 0 })))
+    assert.equal(await find(and(cell({ x: 0, y: 0 }), open)), true)
+  })
+
+  test('long timers are not part of the reaction, so they do not hold it up', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init"
+      onclick="this.dataset.state = 'open'; setTimeout(() => this.remove(), 3000)"></button>`)
+    const t = performance.now()
+    await perform(click(cell({ x: 0, y: 0 })))
+    assert.ok(performance.now() - t < 1000)
+    assert.equal(await find(and(cell({ x: 0, y: 0 }), open)), true)
+  })
+
+  test('a page that never settles fails the action', async () => {
+    await html(`<button data-x="0" data-y="0" onclick="setInterval(() => this.dataset.n = Math.random(), 10)"></button>`)
+    await assert.rejects(perform(click(cell({ x: 0, y: 0 }))), (e) => e instanceof Failure && /didn't settle.*kept changing/.test(e.message))
+  })
+
   test('a pattern with free variables is an error when the command is built', () => {
     assert.throws(() => click(cell), /free variables/)
   })

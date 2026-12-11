@@ -130,14 +130,25 @@ A pattern is JSX that describes what part of the DOM looks like.
 - `click(p)`: `p` must match exactly one element. Clicking it is the action.
   The interpreter waits for the DOM to settle before carrying on. A `p` with
   free variables is an error when the command is built.
-- **What "settled" means:** after the action, the interpreter waits until there
-  have been no DOM mutations for 100ms (watched with a MutationObserver). If
-  that hasn't happened after 5s, the run fails with a timeout.
+- **What "settled" means:** a fixed quiet window is only a guess (too short
+  misses a delayed update, too long wastes time on every action), so the
+  interpreter watches the work the action starts instead. Just before the
+  action it starts tracking timeouts (up to 1s), `fetch`es and XHRs. Once none
+  of those are pending, it waits for two frames (33ms) without DOM mutations
+  (watched with a MutationObserver). So a synchronous update settles in ~33ms,
+  and a timer or request is waited for however long it takes. If that hasn't
+  happened after 5s, the run fails with a timeout that says why (still
+  changing, or still waiting on timers/requests).
+  - Not tracked: timeouts longer than 1s (e.g. a toast that hides after 5s isn't
+    part of the reaction), `setInterval`, `requestAnimationFrame` loops, CSS
+    transitions, WebSockets. Something that keeps rescheduling a short timeout
+    (polling) never settles.
+  - Tracking patches `setTimeout`, `fetch` and `XMLHttpRequest` in the page.
 - `rightClick(p)`: the same as `click`, with the right mouse button. The
   browser fires `contextmenu` (not `click`), e.g. to flag a cell. Same
   exactly-one rule, same settle wait, same `{ wait }` option.
 - **Overriding the wait:** `click(p, { wait: 500 })` makes that one action
-  wait for 500ms without mutations, e.g. for an animation. It's an escape
+  wait for 500ms without mutations (instead of 33ms), e.g. for an animation. It's an escape
   hatch, not the norm.
 - `forAll(p, (v) => commands)`: for every binding of `p`'s free variables on
   the page, run the commands. The bindings are read when `forAll` is reached
@@ -181,6 +192,11 @@ A pattern is JSX that describes what part of the DOM looks like.
 - A spec file exports its behaviours. Every exported behaviour runs against
   the app: `npx tsx src/cli.ts minesweeper.tsx minesweeper.html [--runs N]`
   (20 runs by default).
+- Runs are independent, so they run in parallel on separate pages
+  (`--concurrency N`, default: up to 8).
+- Commands that only read the page (`assert`, a `when` containing only reads,
+  a `forAll` whose bodies only read) have all their conditions checked in one
+  round trip, then replayed in order, so the reported failure is the same.
 - The report gives each behaviour's passed, skipped and failed counts. Failures
   are grouped by assertion line and show:
   - the spec line that failed,

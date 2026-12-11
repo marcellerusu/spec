@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -5,15 +6,21 @@ import type { Page } from 'playwright'
 import { display, varsOf, type Base, type Pattern, type PNode } from './pattern.ts'
 
 export const ENGINE = readFileSync(new URL('./engine.js', import.meta.url), 'utf8')
+const SETTLE = readFileSync(new URL('./settle.js', import.meta.url), 'utf8')
 
-const QUIET_MS = 100
+const QUIET_MS = 1000 / 30 // once no timers or requests are pending, two frames (at 60fps) with no DOM changes
 const TIMEOUT_MS = 5000
 
 // ---- current page (set by the runner) ---------------------------------------
 
-let current: Page | undefined
-export const setPage = (page: Page | undefined) => (current = page)
+// `withPage` scopes a page to one async call tree, so the runner can run several
+// pages at once; `setPage` sets a fallback for code outside any `withPage` (tests).
+let fallback: Page | undefined
+const scoped = new AsyncLocalStorage<Page>()
+export const setPage = (page: Page | undefined) => (fallback = page)
+export const withPage = <T>(page: Page, f: () => Promise<T>): Promise<T> => scoped.run(page, f)
 const page = () => {
+  const current = scoped.getStore() ?? fallback
   if (!current) throw new Error('behaviours can only run while the runner has a page open')
   return current
 }
@@ -216,7 +223,40 @@ async function execAll(cmds: Command[], checked: boolean): Promise<void> {
     const next = cmds[i]
     if (next?.kind === 'call' && next.c !== undefined) await enter(next.behaviour, next.c, true, next.where), i++
   }
-  for (; i < cmds.length; i++) await exec(cmds[i])
+  while (i < cmds.length) {
+    if (!reads(cmds[i])) {
+      await exec(cmds[i++])
+      continue
+    }
+    let j = i
+    while (j < cmds.length && reads(cmds[j])) j++
+    const run = cmds.slice(i, j)
+    replay(run, await holds(condsOf(run)))
+    i = j
+  }
+}
+
+// ---- reads, batched ----------------------------------------------------------
+// Commands that only read the page can't change it, so all of their conditions
+// are checked in one round trip, then replayed in order: the first assert that
+// fails is the one reported, and a `when` that doesn't hold skips its body.
+
+const reads = (cmd: Command): boolean => cmd.kind === 'assert' || (cmd.kind === 'when' && cmd.body.every(reads))
+
+// in the order `replay` consumes them (a `when`'s body counts even if it won't run)
+const condsOf = (cmds: Command[]): Cond[] =>
+  cmds.flatMap((c) => (c.kind === 'when' ? [c.cond, ...condsOf(c.body)] : c.kind === 'assert' ? [c.cond] : []))
+
+// returns the index of the first result it didn't consume
+function replay(cmds: Command[], ok: boolean[], k = 0): number {
+  for (const cmd of cmds)
+    if (cmd.kind === 'assert') {
+      if (!ok[k++]) throw new Failure(cmd.message, cmd.where)
+    } else if (cmd.kind === 'when') {
+      if (ok[k++]) k = replay(cmd.body, ok, k)
+      else k += condsOf(cmd.body).length
+    }
+  return k
 }
 
 async function exec(cmd: Command): Promise<void> {
@@ -230,15 +270,26 @@ async function exec(cmd: Command): Promise<void> {
     }
     case 'press':
       return pressNow(cmd)
-    case 'forAll':
-      for (const b of await findAll<unknown>({ node: cmd.node } as Base<unknown>))
+    case 'forAll': {
+      const bindings = await findAll<unknown>({ node: cmd.node } as Base<unknown>)
+      const bodies = bindings.map((b) => flat(cmd.body(b)))
+      const inside = <T>(b: unknown, f: () => T): T => {
         try {
-          await execAll(flat(cmd.body(b)), false)
+          return f()
         } catch (e) {
           if (e instanceof Failure) e.trail.unshift({ name: `forAll ${display(cmd.node)}`, c: b })
           throw e
         }
+      }
+      if (bodies.every((body) => body.every(reads))) {
+        const ok = await holds(bodies.flatMap(condsOf))
+        let k = 0
+        bodies.forEach((body, n) => (k = inside(bindings[n], () => replay(body, ok, k))))
+        return
+      }
+      for (const [n, body] of bodies.entries()) await inside(bindings[n], () => execAll(body, false))
       return
+    }
     case 'when': {
       const [ok] = await holds([cmd.cond])
       if (ok) await execAll(cmd.body, false)
@@ -253,21 +304,9 @@ async function pressNow({ name, node, wait, where }: Command & { kind: 'press' }
   const target = page().locator(`spec=${encodeURIComponent(JSON.stringify(node))}`)
   const n = await target.count()
   if (n !== 1) throw new Failure(`${name}: expected exactly 1 element matching ${display(node)}, found ${n}`, where)
+  // armed before the action, so the work it starts (timers, requests) is seen
+  await page().evaluate(`(${SETTLE}).arm()`)
   await target.click({ button: name === 'click' ? 'left' : 'right', timeout: TIMEOUT_MS })
-  await settle(wait ?? QUIET_MS, where)
-}
-
-// resolves once the DOM has gone `quiet` ms without a mutation.
-// (A string, not a function: the TS transpiler would rewrite a function in ways
-// that break once it's sent to the page.)
-async function settle(quiet: number, where?: Where): Promise<void> {
-  const settled = await page().evaluate(`new Promise((resolve) => {
-    let timer
-    const finish = (ok) => { observer.disconnect(); clearTimeout(timer); clearTimeout(limit); resolve(ok) }
-    const observer = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(() => finish(true), ${quiet}) })
-    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
-    timer = setTimeout(() => finish(true), ${quiet})
-    const limit = setTimeout(() => finish(false), ${TIMEOUT_MS})
-  })`)
-  if (!settled) throw new Failure(`page kept changing for ${TIMEOUT_MS}ms after the action`, where)
+  const why = await page().evaluate(`(${SETTLE}).wait(${wait ?? QUIET_MS}, ${TIMEOUT_MS})`)
+  if (why) throw new Failure(`page didn't settle within ${TIMEOUT_MS}ms after the action: ${why}`, where)
 }
