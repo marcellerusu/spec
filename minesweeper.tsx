@@ -17,12 +17,13 @@ export const expand = pre(and(cell, init), (c) => [
       assert(none(and(around(o), init))))),
 ])
 
-export const rightClickFlagged = pre(and(cell, flagged), (c) => [
-  rightClick(cell(c)),
-  assert(some(and(cell(c), init))),
-])
-
 export const rightClickInit = pre(and(cell, init), (c) => [
   rightClick(cell(c)),
   assert(some(and(cell(c), flagged))),
+])
+
+export const rightClickFlagged = pre(cell, (c) => [
+  rightClickInit(c),
+  rightClick(cell(c)),
+  assert(some(and(cell(c), init))),
 ])

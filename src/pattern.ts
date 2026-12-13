@@ -5,14 +5,19 @@
 //   - attrs:    [name, value] constraints, all must hold
 //   - children: each must match some descendant (not necessarily a direct child)
 
-export type Kind = 'num' | 'str'
+// num/str: the TS API. nat/bool/enum: the spec language (an enum carries its cases).
+export type Kind = 'num' | 'str' | 'nat' | 'bool' | 'enum'
 export type Type<T> = { readonly kind: Kind; readonly __type?: T }
 export const num: Type<number> = { kind: 'num' }
 export const str: Type<string> = { kind: 'str' }
 
-export type Var = { $var: string; kind: Kind }
+export type Var = { $var: string; kind: Kind; cases?: string[] }
 export type Within = { $within: [number, number] }
-export type Value = string | number | Var | Within
+/** `_`: any value of the type, which must be present and valid, and isn't read back. */
+export type Any = { $any: Kind; cases?: string[] }
+/** `[a, b]`: equal to one of the values. */
+export type OneOf = { $oneOf: (string | number)[] }
+export type Value = string | number | Var | Within | Any | OneOf
 export type PNode = { tags: string[]; attrs: [string, Value][]; children: PNode[] }
 
 const IS = Symbol.for('spec.pattern')
@@ -142,6 +147,8 @@ const fmt = (v: Value): string =>
   typeof v === 'string' ? JSON.stringify(v)
   : typeof v === 'number' ? `{${v}}`
   : isVar(v) ? `{${v.$var}}`
+  : '$any' in v ? '{_}'
+  : '$oneOf' in v ? `{[${v.$oneOf.map((x) => JSON.stringify(x)).join(', ')}]}`
   : `{within(${v.$within[0]}, ${v.$within[1]})}`
 
 export function display(node: PNode): string {

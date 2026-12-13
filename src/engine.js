@@ -5,7 +5,15 @@
 (() => {
   const NUM = /^-?\d+(\.\d+)?$/
 
-  const parse = (kind, s) => (kind === 'num' ? (s !== null && NUM.test(s) ? Number(s) : undefined) : (s ?? undefined))
+  // reads an attribute as a value of the type, or undefined when it isn't one
+  const parse = (kind, s, cases) => {
+    if (s === null) return undefined
+    if (kind === 'num') return NUM.test(s) ? Number(s) : undefined
+    if (kind === 'nat') return NUM.test(s) && Number.isInteger(Number(s)) && Number(s) >= 0 ? Number(s) : undefined
+    if (kind === 'bool') return s === 'true' ? true : s === 'false' ? false : undefined
+    if (kind === 'enum') return cases.includes(s) ? s : undefined
+    return s
+  }
 
   const quote = (s) => '"' + s.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ') + '"'
 
@@ -31,8 +39,13 @@
       } else if ('$within' in value) {
         const n = parse('num', actual)
         if (n === undefined || n < value.$within[0] || n > value.$within[1]) return []
+      } else if ('$any' in value) {
+        if (parse(value.$any, actual, value.cases) === undefined) return []
+      } else if ('$oneOf' in value) {
+        const n = parse('num', actual)
+        if (!value.$oneOf.some((o) => (typeof o === 'number' ? n === o : actual === o))) return []
       } else {
-        const v = parse(value.kind, actual)
+        const v = parse(value.kind, actual, value.cases)
         if (v === undefined) return []
         if (value.$var in b && b[value.$var] !== v) return []
         b[value.$var] = v
@@ -59,7 +72,13 @@
       for (const { b } of matches(document, node)) seen.set(key(b), b)
       return [...seen.values()]
     },
-    // [{kind: 'some' | 'none', node}] -> [boolean]
-    check: (conds) => conds.map((c) => matches(document, c.node).length > 0 === (c.kind === 'some')),
+    // [{kind: 'some' | 'none', node} | {kind: 'fits', node, read}] -> [boolean]
+    // fits: every element matching `node` also matches `read` (read through another pattern)
+    check: (conds) =>
+      conds.map((c) =>
+        c.kind === 'fits'
+          ? [...new Set(matches(document, c.node).map((m) => m.el))].every((el) => match(el, c.read, {}).length > 0)
+          : matches(document, c.node).length > 0 === (c.kind === 'some'),
+      ),
   }
 })()

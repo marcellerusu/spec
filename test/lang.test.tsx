@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { after, before, describe, test } from 'node:test'
+import { chromium, selectors, type Browser, type Page } from 'playwright'
+import { compile } from '../src/lang/compile.ts'
+import { ENGINE, Failure, Skip, setPage, start } from '../src/runtime.ts'
+
+const HEADER = `
+enum State { init, open, flagged }
+
+pattern cell(x: nat, y: nat, state: State, mine: bool) is
+  <any data-x={x} data-y={y} data-state={state} data-is-mine={mine} />
+
+pattern around(x: nat, y: nat, state: State, mine: bool) is
+  <any data-x={within(x - 1, x + 1)} data-y={within(y - 1, y + 1)} data-state={state} data-is-mine={mine} />
+`
+
+const fails = (body: string, message: RegExp) => assert.throws(() => compile(HEADER + body), message)
+
+describe('compile errors', () => {
+  test('every parameter needs an argument', () =>
+    fails(`behaviour b(x: nat, y: nat) where some(cell(x, y, _)) {}`, /takes 4 arguments, got 3/))
+
+  test('a label is required unless the argument is _ or a same-named variable', () => {
+    fails(`behaviour b(a: nat, y: nat) where some(cell(a, y, _, _)) {}`, /argument 1 of cell.* needs its label: x:/)
+    fails(`behaviour b(x: nat, y: nat) where some(cell(x, y, .open, _)) {}`, /argument 3 .* needs its label: state:/)
+    assert.doesNotThrow(() => compile(HEADER + `behaviour b(a: nat, y: nat) where some(cell(x: a, y, state: .open, _)) {}`))
+  })
+
+  test('a label must name its parameter', () =>
+    fails(`behaviour b(x: nat, y: nat) where some(cell(y: x, x: y, _, _)) {}`, /is `x`, but it's labelled `y`/))
+
+  test('reusing a name is an error', () =>
+    fails(
+      `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) {
+        for cell(x, y, _, _) in all(cell(_, _, state: .open, _)) {}
+      }`,
+      /`x` is already defined/,
+    ))
+
+  test('unknown names', () => {
+    fails(`behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) { click cell(x: z, y, _, _) }`, /unknown name `z`/)
+    fails(`behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) { nope(x, y) }`, /unknown behaviour `nope`/)
+    fails(`behaviour b(x: num) where some(cell(x, x, _, _)) {}`, /unknown type `num`/)
+  })
+
+  test('.case needs a known enum type', () => {
+    fails(`behaviour b() where some(<any data-state={.open} />) {}`, /`\.open` needs a known enum type/)
+    assert.doesNotThrow(() => compile(HEADER + `behaviour b() where some(<any data-state={State.open} />) {}`))
+  })
+
+  test('enum cases are checked', () =>
+    fails(`behaviour b(x: nat, y: nat) where some(cell(x, y, state: .closed, _)) {}`, /`State` has no case `closed`/))
+
+  test('types are checked at calls', () =>
+    fails(`behaviour b(x: nat, y: nat) where some(cell(x, y, _, mine: 1)) {}`, /`mine` is a bool, got 1/))
+
+  test('a behaviour needs a some(...) that reads every parameter', () =>
+    fails(`behaviour b(x: nat, y: nat) where none(cell(x, y, _, _)) {}`, /needs a `where some\(...\)`/))
+
+  test('values can only be read back through patterns that use them directly', () =>
+    fails(
+      `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) {
+        for around(x: x1, y: y1, _, _) in all(cell(_, _, _, _)) {}
+      }`,
+      /`around` computes with its parameters/,
+    ))
+
+  test('a list read before an action is an error', () =>
+    fails(
+      `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) {
+        cells := all(cell(_, _, _, _))
+        click cell(x, y, _, _)
+        for cell(x: x1, y: y1, _, _) in cells {}
+      }`,
+      /`cells` was read before an action/,
+    ))
+
+  test('syntax errors give a line', () => assert.throws(() => compile('pattern p is <any', 'f.spec'), /^Error: f\.spec:1:/))
+})
+
+let browser: Browser
+let page: Page
+
+before(async () => {
+  await selectors.register('spec', { content: ENGINE })
+  browser = await chromium.launch()
+  page = await browser.newPage()
+  setPage(page)
+})
+after(() => browser.close())
+
+const html = (body: string) => page.setContent(`<!doctype html><body>${body}</body>`)
+const cellHtml = (x: number | string, y: number | string, state: string, mine: string) =>
+  `<b data-x="${x}" data-y="${y}" data-state="${state}" data-is-mine="${mine}">.</b>`
+
+// runs `assert some(...)` / `assert none(...)` lines in a behaviour with no parameters
+const check = async (asserts: string) => {
+  const { b } = compile(HEADER + `behaviour b() { ${asserts} }`)
+  return start(b).then(
+    () => true,
+    (e) => {
+      if (e instanceof Failure) return false
+      throw e
+    },
+  )
+}
+
+describe('types on the page', () => {
+  test('nat rejects negative and fractional values, accepts "3.0"', async () => {
+    await html(cellHtml(-1, 0, 'init', 'false') + cellHtml(1.5, 0, 'init', 'false') + cellHtml('3.0', 0, 'init', 'false'))
+    // the only cell with a valid nat x is x = 3, so asserting x is 3 always passes
+    const { c } = compile(HEADER + `behaviour c(x: nat, y: nat) where some(cell(x, y, _, _)) { assert some(cell(x: 3, y, _, _)) }`)
+    for (let i = 0; i < 10; i++) await start(c)
+  })
+
+  test('_ needs the attribute present and valid', async () => {
+    await html(`<b data-x="0" data-y="0" data-state="init"></b>`)
+    assert.equal(await check(`assert some(cell(x: 0, y: 0, _, _))`), false)
+    await html(cellHtml(0, 0, 'init', 'maybe'))
+    assert.equal(await check(`assert some(cell(x: 0, y: 0, _, _))`), false)
+    await html(cellHtml(0, 0, 'exploded', 'false'))
+    assert.equal(await check(`assert some(cell(x: 0, y: 0, _, _))`), false)
+    await html(cellHtml(0, 0, 'open', 'true'))
+    assert.equal(await check(`assert some(cell(x: 0, y: 0, _, _))`), true)
+    assert.equal(await check(`assert some(cell(x: 0, y: 0, state: .open, mine: true))`), true)
+    assert.equal(await check(`assert some(cell(x: 0, y: 0, state: .init, _))`), false)
+  })
+
+  test('[a, b] means one of', async () => {
+    await html(`<b data-x="2" data-s="b"></b>`)
+    assert.equal(await check(`assert some(<any data-x={[1, 2]} />)`), true)
+    assert.equal(await check(`assert some(<any data-x={[1, 3]} />)`), false)
+    assert.equal(await check(`assert some(<any data-s={["a", "b"]} />)`), true)
+  })
+
+  test('spread: the later attribute wins', async () => {
+    await html(cellHtml(0, 0, 'init', 'false'))
+    assert.equal(await check(`assert some(<any ...cell(x: 0, y: 0, state: .open, _) data-state="init" />)`), true)
+    assert.equal(await check(`assert some(<any data-state="init" ...cell(x: 0, y: 0, state: .open, _) />)`), false)
+  })
+})
+
+describe('behaviours', () => {
+  test('where: picks values from the page; the rest of where filters them', async () => {
+    await html(cellHtml(0, 0, 'init', 'true') + cellHtml(1, 0, 'init', 'false') + cellHtml(5, 5, 'init', 'false'))
+    const { b } = compile(
+      HEADER +
+        `behaviour b(x: nat, y: nat)
+          where some(cell(x, y, state: .init, _))
+            and none(around(x, y, _, mine: true))
+        { assert some(cell(x: 5, y: 5, _, _)) and some(cell(x, y: 5, _, _)) }`,
+    )
+    for (let i = 0; i < 10; i++) await start(b)
+  })
+
+  test('skipped when nothing passes where', async () => {
+    await html(cellHtml(0, 0, 'open', 'false'))
+    const { b } = compile(HEADER + `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init, _)) {}`)
+    await assert.rejects(start(b), Skip)
+  })
+
+  test('for ... in reads values through another pattern', async () => {
+    await html(cellHtml(0, 0, 'init', 'false') + cellHtml(1, 0, 'init', 'false') + cellHtml(1, 1, 'open', 'false') + cellHtml(9, 9, 'init', 'false'))
+    const { b } = compile(
+      HEADER +
+        `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {
+          neighbours := all(around(x, y, state: .init, _))
+          for cell(x: x1, y: y1, _, _) in neighbours {
+            click cell(x: x1, y: y1, _, _)
+          }
+        }`,
+    )
+    await page.evaluate(() => {
+      window.addEventListener('click', (e) => ((e.target as HTMLElement).dataset.state = 'open'))
+    })
+    await start(b)
+    assert.equal(await page.locator('[data-state="init"]').count(), 1) // only (9, 9) is left
+  })
+
+  test('an element in the list that does not fit the pattern after for fails', async () => {
+    await html(`<b data-x="0" data-y="0" data-state="open" data-is-mine="false"></b><b data-state="open" data-is-mine="false"></b>`)
+    const { b } = compile(
+      HEADER + `behaviour b() { for cell(x: x1, y: y1, _, _) in all(<any data-state="open" />) {} }`,
+    )
+    await assert.rejects(start(b), /doesn't fit/)
+  })
+
+  test('calling a behaviour passes values by label', async () => {
+    await html(cellHtml(3, 4, 'init', 'false'))
+    const { a } = compile(
+      HEADER +
+        `behaviour a(x: nat, y: nat) where some(cell(x, y, _, _)) { b(x: y, y: x) }
+         behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) {}`,
+    )
+    // a picks (3, 4) and calls b with (4, 3): b's where fails, so the run is skipped
+    await assert.rejects(start(a), Skip)
+  })
+})

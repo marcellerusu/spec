@@ -60,14 +60,15 @@ function caller(): Where | undefined {
 // ---- conditions (data) ------------------------------------------------------
 
 /** A yes/no question about the page. Evaluated by the interpreter when it's reached. */
-export type Cond = { kind: 'some' | 'none'; node: PNode }
+export type Cond = { kind: 'some' | 'none'; node: PNode } | { kind: 'fits'; node: PNode; read: PNode }
 
 /** Some element matches `p`. */
 export const some = (p: Base<any>): Cond => ({ kind: 'some', node: p.node })
 /** No element matches `p`. */
 export const none = (p: Base<any>): Cond => ({ kind: 'none', node: p.node })
 
-const showCond = (c: Cond) => `${c.kind}(${display(c.node)})`
+const showCond = (c: Cond) =>
+  c.kind === 'fits' ? `every ${display(c.node)} fits ${display(c.read)}` : `${c.kind}(${display(c.node)})`
 
 // ---- commands (data) --------------------------------------------------------
 
@@ -75,7 +76,7 @@ export type Command =
   | { kind: 'assume'; cond: Cond; where?: Where }
   | { kind: 'assert'; cond: Cond; message: string; where?: Where }
   | { kind: 'press'; name: 'click' | 'rightClick'; node: PNode; wait?: number; where?: Where }
-  | { kind: 'forAll'; node: PNode; body: (b: any) => Commands; where?: Where }
+  | { kind: 'forAll'; node: PNode; body: (b: any) => Commands; where?: Where; label?: string }
   | { kind: 'when'; cond: Cond; body: Command[] }
   | { kind: 'call'; behaviour: Behaviour<any>; c?: unknown; where?: Where }
 
@@ -121,11 +122,20 @@ export type Behaviour<V> = ((c?: V) => Command) & {
 export const isBehaviour = (x: unknown): x is Behaviour<unknown> => typeof x === 'function' && BEHAVIOUR in x
 
 export function pre<V>(p: Pattern<V>, body: (c: V) => Commands): Behaviour<V> {
+  return behaviour(p.node, (c) => (typeof p === 'function' ? (p as any)(c) : p).node, body)
+}
+
+/**
+ * A behaviour from parts: `node` lists the candidates on the page (its variables
+ * are the behaviour's values), `apply` fills them in, `body` builds the commands.
+ * `pre` and the spec language both build behaviours this way.
+ */
+export function behaviour<V>(node: PNode, apply: (c: V) => PNode, body: (c: V) => Commands): Behaviour<V> {
   const behaviour: Behaviour<V> = Object.assign((c?: V): Command => ({ kind: 'call', behaviour, c, where: caller() }), {
     [BEHAVIOUR]: true as const,
     specName: '(anonymous)',
-    node: p.node,
-    apply: (c: V): Base<any> => (typeof p === 'function' ? (p as any)(c) : p),
+    node,
+    apply: (c: V): Base<any> => ({ node: apply(c) }) as Base<any>,
     build(c: V): Command[] {
       const cmds = flat(body(c))
       const start = cmds.findIndex((cmd) => cmd.kind !== 'assume')
@@ -277,7 +287,7 @@ async function exec(cmd: Command): Promise<void> {
         try {
           return f()
         } catch (e) {
-          if (e instanceof Failure) e.trail.unshift({ name: `forAll ${display(cmd.node)}`, c: b })
+          if (e instanceof Failure) e.trail.unshift({ name: cmd.label ?? `forAll ${display(cmd.node)}`, c: b })
           throw e
         }
       }
