@@ -148,7 +148,7 @@ pattern b is a & <div><div /></div>
 - **One element can satisfy several children.** `<any><b /></any> & <any><b /></any>`
   needs only one `b`.
 - It works wherever a pattern does: `click p & q`, `some(p & q)`, `all(p & q)`.
-  The pattern after `for` is the exception: it has to be a single call.
+  The pattern after `for` or `pick` is the exception: it has to be a single call.
 - **There's no spread or override.** To vary part of a pattern, make that part a
   parameter.
 
@@ -170,11 +170,12 @@ cell(x: x1, y: y1, _, mine: true)
   - it's `_`.
 
   So `cell(a, b, .open, _)` is an error, and the correct form is
-  `cell(x: x1, y: y1, state: .open, _)`. The label doesn't change the meaning,
+  `cell(x: a, y: b, state: .open, _)`. The label doesn't change the meaning,
   because order already does. It's a check that the reader and the compiler
   agree about which argument is which.
 - There's no variant syntax (`cell/open`). Pass a labelled argument instead.
-- Behaviour calls follow the same rules: `flag(x, y)`, `flag(x: x1, y: y1)`.
+- Behaviour calls follow the same rules, except that `_` isn't allowed:
+  `flag(x, y)`, `flag(x: x1, y: y1)`.
 
 ## Behaviours
 
@@ -274,7 +275,7 @@ pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
 ### Conditions
 
 - `some(p)`: at least one element matches `p`.
-- `none(p)`: no element matches `p`. This is the only way to say "all":
+- `none(p)`: no element matches `p`. This is the way to say "all":
   "every neighbour is open" is written as "no neighbour is not open".
 - `cond and cond`.
 - `len(p) == len(q)`, `len(p) == 3`: how many elements match. `len` goes on the
@@ -286,7 +287,7 @@ pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
 ## Variables: making a new name vs using one
 
 - **New names are made in exactly four places:**
-  - behaviour and invariant parameters,
+  - pattern, behaviour and invariant parameters,
   - the left side of `:=`,
   - the names in the pattern on the left of a `for ... in`,
   - the names in the pattern on the left of a `pick ... in`.
@@ -307,7 +308,8 @@ engine: `npx tsx src/cli.ts app.spec app.html`.
   - names, labels and argument counts,
   - types and enum cases,
   - reusing a name,
-  - arithmetic on values read from the page,
+  - reading values back through a pattern that computes with its parameters
+    (`x - 1`),
   - a missing candidate `some(...)`.
 
   Errors report `file:line`.
