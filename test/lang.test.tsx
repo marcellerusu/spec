@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { chromium, selectors, type Browser, type Page } from 'playwright'
 import { compile } from '../src/lang/compile.ts'
-import { ENGINE, Failure, Skip, setPage, start } from '../src/runtime.ts'
+import { ENGINE, Failure, Skip, Violation, newRun, setPage, start } from '../src/runtime.ts'
 
 const HEADER = `
 enum State { init, open, flagged }
@@ -65,15 +65,31 @@ describe('compile errors', () => {
       /`around` computes with its parameters/,
     ))
 
-  test('a list read before an action is an error', () =>
-    fails(
-      `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) {
-        cells := all(cell(_, _, _, _))
-        click cell(x, y, _, _)
-        for cell(x: x1, y: y1, _, _) in cells {}
-      }`,
-      /`cells` was read before an action/,
+  test('reserved words can\'t be used as names', () => {
+    for (const word of ['within', 'len', 'click', 'all', 'in', 'true', 'nat', '_']) {
+      const reserved = new RegExp(`\`${word}\` is a reserved word`)
+      fails(`pattern ${word} is <any />`, reserved)
+      fails(`enum ${word} { a }`, reserved)
+      fails(`behaviour ${word}() {}`, reserved)
+      fails(`behaviour b(${word}: nat) where some(<any data-x={1} />) {}`, reserved)
+    }
+    fails(`behaviour b() { for cell(x: in, _, _, _) in all(cell(_, _, _, _)) {} }`, /found the reserved word `in`/)
+    // these are the page's words, not the spec's
+    assert.doesNotThrow(() => compile(`enum Side { right, all, none } behaviour b() { assert some(<any in="x" where data-side={Side.right} />) }`))
+  })
+
+  test('a variable and a pattern can have the same name', () =>
+    assert.doesNotThrow(() =>
+      compile(`pattern mine is <any data-is-mine="true" />
+        behaviour b(mine: nat) where some(<any data-x={mine} />) { assert some(mine & <any data-x={mine} />) }`),
     ))
+
+  test('mistakes in what a literal contains', () => {
+    fails(`pattern p is <a>{3}</a>`, /expected a pattern, found "3"/)
+    fails(`pattern p is <a>\n<b>text`, /<b> is never closed/)
+    fails(`pattern p is <my-a></my-b>`, /expected <\/my-a>, found <\/my-b>/)
+    fails(`behaviour b() { assert some(<a>{" "}</a>) }`, /can't be empty/)
+  })
 
   test('& needs patterns that can match one element', () => {
     fails(`behaviour b() where some(<button /> & <div />) {}`, /can't be both <button> and <div>/)
@@ -149,6 +165,97 @@ describe('types on the page', () => {
 
 })
 
+describe('literals', () => {
+  test('text is the whole text of the element or of something inside it', async () => {
+    const save = `assert some(<button>Save</button>)`
+    for (const inside of ['Save', '\n  Save ', '<i></i>Save', '<b>Sa</b>ve', '<i>Save</i> (3)', 'Save <i>3</i>']) {
+      await html(`<button>${inside}</button>`)
+      assert.equal(await check(save), true, inside)
+    }
+    for (const inside of ['Save as', 'save', 'Unsaved', '']) {
+      await html(`<button>${inside}</button>`)
+      assert.equal(await check(save), false, inside)
+    }
+    await html(`<p>Don't   {panic}: it's // fine</p>`)
+    assert.equal(await check(`assert some(<p>\n  Don't\n  {"{panic}"}</p>)`), false)
+    assert.equal(await check(`assert some(<p>{"Don't {panic}: it's // fine"}</p>)`), true)
+    await html(`<p>Don't panic: it's // fine</p>`)
+    assert.equal(await check(`assert some(<p>Don't panic:\n it's // fine</p>) assert none(<p>Don't</p>)`), true)
+  })
+
+  test('an attribute with no value only has to be there', async () => {
+    await html(`<button disabled>a</button><button aria-label="b">b</button>`)
+    assert.equal(await check(`assert len(<button disabled />) == 1`), true)
+    assert.equal(await check(`assert some(<button aria-label>b</button>)`), true)
+    assert.equal(await check(`assert some(<button hidden />)`), false)
+  })
+
+  test('tags can be custom elements', async () => {
+    await html(`<my-cell data-x="1"><x-b></x-b></my-cell>`)
+    assert.equal(await check(`assert some(<my-cell data-x={1}><x-b /></my-cell>)`), true)
+    assert.equal(await check(`assert some(<my-other />)`), false)
+  })
+
+  test('{p} nests a pattern', async () => {
+    await html(`<div id="a"><p>${cellHtml(1, 2, 'open', 'false')}</p></div><div id="b">${cellHtml(3, 4, 'init', 'true')}</div>`)
+    const { t } = compile(
+      HEADER +
+        `pattern opened is <any data-state="open" />
+         pattern row(x: nat, y: nat) is <div>{cell(x, y, _, _) & opened}</div>
+         behaviour t(x: nat, y: nat) where some(row(x, y)) {
+           assert some(cell(x: 1, y: 2, _, _) & cell(x, y, _, _))
+           assert some(<div id="a">{opened}</div>) and none(<div id="b">{opened}</div>)
+           assert some(<div id="b">{cell(_, _, _, mine: true)}</div>)
+         }`,
+    )
+    await start(t)
+  })
+})
+
+describe('nat is checked while the spec runs', () => {
+  const left = (body: string) =>
+    compile(HEADER + `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init, _)) ${body}`).b
+  const notNat = (e: unknown) => e instanceof Failure && /cell: `x` is a nat, got -1/.test(e.message) && e.where?.line === 9
+
+  test('x - 1 is fine until it is negative', async () => {
+    const b = () => left(`{ assert some(cell(x: x - 1, y, _, _)) }`)
+    await html(cellHtml(0, 0, 'open', 'false') + cellHtml(1, 0, 'init', 'false'))
+    await start(b())
+    await html(cellHtml(0, 0, 'init', 'false'))
+    await assert.rejects(start(b()), notNat)
+  })
+
+  test('everywhere a value can be used', async () => {
+    await html(cellHtml(0, 0, 'init', 'false'))
+    for (const body of [
+      `and none(cell(x: x - 1, y, _, _)) {}`,
+      `{ click cell(x: x - 1, y, _, _) }`,
+      `{ for cell(x: a, _, _, _) in all(cell(x: x - 1, y, _, _)) {} }`,
+      `{ for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where none(cell(x: a - 1, y, _, _)) {} }`,
+      `{ pick cell(x: a, _, _, _) in all(cell(x: x - 1, y, _, _)) }`,
+      `{ pick cell(x: a, _, _, _) in all(cell(_, _, _, _)) where none(cell(x: a - 1, y, _, _)) }`,
+    ])
+      await assert.rejects(start(left(body)), notNat, body)
+    const { b } = compile(
+      HEADER + `behaviour cell_at(x: nat) where some(<any data-x={x} />) {} behaviour b(x: nat) where some(<any data-x={x} />) { cell_at(x: x - 1) }`,
+    )
+    await assert.rejects(start(b), (e) => e instanceof Failure && /`x` is a nat, got -1/.test(e.message))
+  })
+
+  test('only if it is reached', async () => {
+    await html(cellHtml(0, 0, 'init', 'false'))
+    // an earlier condition already rules the value out
+    await start(left(`{ for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where some(<any data-x={within(1, 9)} />) and none(cell(x: a - 1, y, _, _)) {} }`))
+    await assert.rejects(start(left(`and some(cell(x, y, state: .open, _)) and none(cell(x: x - 1, y, _, _)) {}`)), Skip)
+  })
+
+  test('in an invariant', async () => {
+    await html(cellHtml(0, 0, 'init', 'false'))
+    const { b, i } = compile(HEADER + `behaviour b() {} invariant i(x: nat) where some(<any data-x={x} />) { assert none(cell(x: x - 1, _, _, _)) }`)
+    await assert.rejects(start(b, newRun([i])), (e) => e instanceof Violation && /got -1 on page load/.test(e.broken[0].failure.message))
+  })
+})
+
 describe('&', () => {
   const ab = `
     pattern a is <any><span /></any>
@@ -222,8 +329,7 @@ describe('behaviours', () => {
     const { b } = compile(
       HEADER +
         `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {
-          neighbours := all(around(x, y, state: .init, _))
-          for cell(x: x1, y: y1, _, _) in neighbours {
+          for cell(x: x1, y: y1, _, _) in all(around(x, y, state: .init, _)) {
             click cell(x: x1, y: y1, _, _)
           }
         }`,
@@ -325,9 +431,5 @@ describe('pick', () => {
     fails(`behaviour b() { ${pick} click cell(x: z, y: j, _, _) }`, /unknown name `z`/)
     fails(`behaviour b() { ${pick} ${pick} }`, /`i` is already defined/)
     fails(`behaviour b() { ${pick} where some(cell(x: z, y: j, _, _)) }`, /unknown name `z`/)
-    fails(
-      `behaviour b() { l := all(cell(_, _, _, _)) ${pick} click cell(x: i, y: j, _, _) for cell(x: a, y: b, _, _) in l {} }`,
-      /`l` was read before an action/,
-    )
   })
 })

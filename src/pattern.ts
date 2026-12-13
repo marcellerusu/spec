@@ -1,8 +1,9 @@
 // Patterns: plain data describing a piece of the DOM.
 //
-//   node = { tags, attrs, children }
+//   node = { tags, attrs, texts, children }
 //   - tags:     [] means <any>; more than one tag (from `and`) can never match
 //   - attrs:    [name, value] constraints, all must hold
+//   - texts:    each must be the whole text of the element, or of something inside it
 //   - children: each must match some descendant (not necessarily a direct child)
 
 // num/str: the TS API. nat/bool/enum: the spec language (an enum carries its cases).
@@ -17,8 +18,10 @@ export type Within = { $within: [number, number] }
 export type Any = { $any: Kind; cases?: string[] }
 /** `[a, b]`: equal to one of the values. */
 export type OneOf = { $oneOf: (string | number)[] }
-export type Value = string | number | Var | Within | Any | OneOf
-export type PNode = { tags: string[]; attrs: [string, Value][]; children: PNode[] }
+/** The attribute is there, whatever its value. */
+export type Present = { $present: true }
+export type Value = string | number | Var | Within | Any | OneOf | Present
+export type PNode = { tags: string[]; attrs: [string, Value][]; texts: string[]; children: PNode[] }
 
 const IS = Symbol.for('spec.pattern')
 
@@ -58,6 +61,7 @@ function substitute(node: PNode, vars: Record<string, unknown>, schema: Record<s
   return {
     tags: node.tags,
     attrs: node.attrs.map(([k, v]) => [k, fill(v)]),
+    texts: node.texts,
     children: node.children.map((c) => substitute(c, vars, schema)),
   }
 }
@@ -107,6 +111,7 @@ export function and<Ps extends Base<any>[]>(...ps: Ps): Pattern<Merge<UnionToInt
     {
       tags: ps.flatMap((p) => p.node.tags),
       attrs: ps.flatMap((p) => p.node.attrs),
+      texts: ps.flatMap((p) => p.node.texts),
       children: ps.flatMap((p) => p.node.children),
     },
     schema,
@@ -132,6 +137,7 @@ export function jsx(tag: unknown, props: Record<string, unknown>): Pattern<{}> {
     {
       tags: tag === 'any' ? [] : [tag],
       attrs: Object.entries(attrs).map(([k, v]) => [k, attrValue(k, v)]),
+      texts: [],
       children: kids.map((k) => {
         if (!isPattern(k)) throw new Error('pattern: patterns can only contain other patterns, not text')
         return k.node
@@ -143,7 +149,7 @@ export function jsx(tag: unknown, props: Record<string, unknown>): Pattern<{}> {
 
 // ---- display (for error messages) -------------------------------------------
 
-const fmt = (v: Value): string =>
+const fmt = (v: Exclude<Value, Present>): string =>
   typeof v === 'string' ? JSON.stringify(v)
   : typeof v === 'number' ? `{${v}}`
   : isVar(v) ? `{${v.$var}}`
@@ -153,7 +159,7 @@ const fmt = (v: Value): string =>
 
 export function display(node: PNode): string {
   const tag = node.tags.length ? node.tags.join('&') : 'any'
-  const attrs = node.attrs.map(([k, v]) => ` ${k}=${fmt(v)}`).join('')
-  if (!node.children.length) return `<${tag}${attrs} />`
-  return `<${tag}${attrs}>${node.children.map(display).join('')}</${tag}>`
+  const attrs = node.attrs.map(([k, v]) => (typeof v === 'object' && '$present' in v ? ` ${k}` : ` ${k}=${fmt(v)}`)).join('')
+  const inside = [...node.texts, ...node.children.map(display)]
+  return inside.length ? `<${tag}${attrs}>${inside.join('')}</${tag}>` : `<${tag}${attrs} />`
 }

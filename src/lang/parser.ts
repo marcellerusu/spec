@@ -26,8 +26,8 @@ export type Arg = Pos & { label?: string; value: Expr }
 
 export type Jsx = Pos & {
   tag: string
-  attrs: (Pos & { name: string; value: Expr })[]
-  children: Jsx[]
+  attrs: (Pos & { name: string; value?: Expr })[] // no value: the attribute only has to be there
+  children: Expr[] // patterns, and strings for text
 }
 
 export type Param = Pos & { name: string; type: string }
@@ -38,16 +38,12 @@ export type Cond = Pos &
     | { k: 'count'; l: Expr; r: { k: 'len'; pattern: Expr } | { k: 'num'; e: Expr } } // len(l) == r
   )
 
-export type List = { k: 'name'; name: string } | { k: 'all'; pattern: Expr }
-
 export type Stmt = Pos &
   (
     | { k: 'press'; button: 'click' | 'rightClick'; pattern: Expr }
     | { k: 'assert'; conds: Cond[] }
-    | { k: 'if'; conds: Cond[]; body: Stmt[] }
-    | { k: 'let'; name: string; pattern: Expr } // name := all(pattern)
-    | { k: 'for'; read: Expr; list: List; where: Cond[]; body: Stmt[] }
-    | { k: 'pick'; read: Expr; list: List; where: Cond[] }
+    | { k: 'for'; read: Expr; all: Expr; where: Cond[]; body: Stmt[] } // for read in all(all)
+    | { k: 'pick'; read: Expr; all: Expr; where: Cond[] }
     | { k: 'call'; name: string; args: Arg[] }
   )
 
@@ -57,6 +53,13 @@ export type Decl = Pos &
     | { k: 'pattern'; name: string; params: Param[]; body: Expr }
     | { k: 'behaviour' | 'invariant'; name: string; params: Param[]; where: Cond[]; body: Stmt[] }
   )
+
+// Words with a meaning in the language, so nothing can be named after them. Enum cases,
+// tags and attributes can: they're the page's words, and can't be confused with these.
+const KEYWORDS = new Set(
+  ('enum pattern behaviour invariant is where and click right assert for pick in all some none len within ' +
+    'true false nat bool _').split(' '),
+)
 
 export function parse(src: string): Decl[] {
   const toks = lex(src)
@@ -81,6 +84,13 @@ export function parse(src: string): Decl[] {
     i++
     return t.v as string
   }
+  // a name the spec makes up
+  const newName = (what: string) => {
+    const t = peek()
+    const name = ident(what)
+    if (KEYWORDS.has(name)) err(`\`${name}\` is a reserved word: it can't be used as a name`, t)
+    return name
+  }
   // a, b, c (with optional trailing comma) up to `close`
   const list = <T>(close: string, item: () => T): T[] => {
     const out: T[] = []
@@ -96,19 +106,19 @@ export function parse(src: string): Decl[] {
     const t = peek()
     const line = t.line
     if (maybe('enum')) {
-      const name = ident('an enum name')
+      const name = newName('an enum name')
       eat('{')
       return { k: 'enum', name, cases: list('}', () => ident('an enum case')), line }
     }
     if (maybe('pattern')) {
-      const name = ident('a pattern name')
+      const name = newName('a pattern name')
       const ps = maybe('(') ? list(')', param) : []
       eat('is')
       return { k: 'pattern', name, params: ps, body: patternOnly(expr), line }
     }
     if (is('behaviour') || is('invariant')) {
       const k = toks[i++].v as 'behaviour' | 'invariant'
-      const name = ident(k === 'behaviour' ? 'a behaviour name' : 'an invariant name')
+      const name = newName(k === 'behaviour' ? 'a behaviour name' : 'an invariant name')
       eat('(')
       const ps = list(')', param)
       const where = maybe('where') ? conds() : []
@@ -119,7 +129,7 @@ export function parse(src: string): Decl[] {
 
   function param(): Param {
     const line = peek().line
-    const name = ident('a parameter name')
+    const name = newName('a parameter name')
     eat(':')
     return { name, type: ident('a type'), line }
   }
@@ -171,46 +181,27 @@ export function parse(src: string): Decl[] {
       return { k: 'press', button: 'rightClick', pattern: expr(), line }
     }
     if (maybe('assert')) return { k: 'assert', conds: conds(), line }
-    if (maybe('if')) {
-      const c = conds()
-      return { k: 'if', conds: c, body: block(), line }
-    }
     if (maybe('for')) {
       const from = readFrom()
       return { k: 'for', ...from, body: block(), line }
     }
-    // `pick(...)` is still a call to a behaviour named pick
-    if (is('pick') && !is('(', 1)) {
-      i++
-      return { k: 'pick', ...readFrom(), line }
-    }
-    if (t.t === 'ident' && is(':=', 1)) {
-      i += 2
-      const a = all()
-      if (!a) err(`expected all(...) after :=`)
-      return { k: 'let', name: t.v as string, pattern: a!.pattern, line }
-    }
-    if (t.t === 'ident' && is('(', 1)) {
+    if (maybe('pick')) return { k: 'pick', ...readFrom(), line }
+    if (t.t === 'ident' && !KEYWORDS.has(t.v) && is('(', 1)) {
       i += 2
       return { k: 'call', name: t.v as string, args: list(')', arg), line }
     }
     return err(`expected a statement, found ${show(t)}`)
   }
 
-  // `d in list where cond`, after `for` or `pick`
-  function readFrom(): { read: Expr; list: List; where: Cond[] } {
+  // `d in all(p) where cond`, after `for` or `pick`
+  function readFrom(): { read: Expr; all: Expr; where: Cond[] } {
     const read = expr()
     eat('in')
-    const list = all() ?? { k: 'name' as const, name: ident('a list name or all(...)') }
-    return { read, list, where: maybe('where') ? conds() : [] }
-  }
-
-  function all(): { k: 'all'; pattern: Expr } | undefined {
-    if (!(is('all') && is('(', 1))) return
-    i += 2
-    const pattern = expr()
+    eat('all')
+    eat('(')
+    const all = expr()
     eat(')')
-    return { k: 'all', pattern }
+    return { read, all, where: maybe('where') ? conds() : [] }
   }
 
   function arg(): Arg {
@@ -284,6 +275,7 @@ export function parse(src: string): Decl[] {
         eat(')')
         return { k: 'within', lo, hi, line }
       }
+      if (KEYWORDS.has(name)) err(`expected a value, found the reserved word \`${name}\``, t)
       if (maybe('(')) return { k: 'call', name, args: list(')', arg), line }
       if (maybe('.')) return { k: 'case', type: name, name: ident('an enum case'), line }
       return { k: 'name', name, line }
@@ -291,45 +283,48 @@ export function parse(src: string): Decl[] {
     return err(`expected a value, found ${show(t)}`)
   }
 
-  // attribute names like data-is-mine: idents joined by `-` with no spaces between
-  function attrName(): string {
-    let t = peek()
-    let name = ident('an attribute name')
-    while (is('-') && adjacent(t, peek()) && peek(1).t === 'ident' && adjacent(peek(), peek(1))) {
-      i++
-      t = peek()
-      name += '-' + ident()
-    }
-    return name
-  }
-  const adjacent = (a: Token, b: Token) => a.line === b.line && a.col + String(a.v).length === b.col
-
   function jsx(): Jsx {
-    const line = eat('<').line
+    const start = eat('<')
     const tag = ident('a tag name')
     const attrs: Jsx['attrs'] = []
     while (!is('/>') && !is('>')) {
-      const vline = peek().line
-      const name = attrName()
-      eat('=')
-      let value: Expr
-      if (peek().t === 'str') value = { k: 'str', v: toks[i++].v as string, line: vline }
-      else {
-        eat('{')
-        value = expr()
-        eat('}')
+      const line = peek().line
+      const name = ident('an attribute name')
+      let value: Expr | undefined
+      if (maybe('=')) {
+        if (peek().t === 'str') value = { k: 'str', v: toks[i++].v as string, line }
+        else {
+          eat('{')
+          value = expr()
+          eat('}')
+        }
       }
-      attrs.push({ name, value, line: vline })
+      attrs.push({ name, value, line })
     }
-    const children: Jsx[] = []
+    const children: Expr[] = []
     if (maybe('>')) {
-      while (!is('</')) children.push(jsx())
+      while (!is('</')) {
+        if (peek().t === 'eof') err(`<${tag}> is never closed`, start)
+        children.push(child())
+      }
       eat('</')
       const close = ident('a closing tag')
       if (close !== tag) err(`expected </${tag}>, found </${close}>`)
       eat('>')
     } else eat('/>')
-    return { tag, attrs, children, line }
+    return { tag, attrs, children, line: start.line }
+  }
+
+  // a literal, text, or `{...}` around a pattern or a string
+  function child(): Expr {
+    const t = peek()
+    const line = t.line
+    if (t.t === 'text') return i++, { k: 'str', v: t.v, line }
+    if (is('<')) return { k: 'jsx', el: jsx(), line }
+    eat('{')
+    const e = peek().t === 'str' ? expr() : patternOnly(expr)
+    eat('}')
+    return e
   }
 
   const out: Decl[] = []

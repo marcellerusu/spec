@@ -6,7 +6,7 @@ live DOM, behaviours are data, state lives in the DOM). This file covers the
 surface syntax and the few places where the meaning changes.
 
 Why a separate language: in TS, `if` and `x - 1` can't be captured as data, so
-specs need `forAll`/`when`/`pre`. Here `for`, `if` and `where` are real syntax.
+specs need `forAll`/`when`/`pre`. Here `for` and `where` are real syntax.
 
 **Goal: no ambiguity.** When there's a choice between short and explicit, the
 syntax is explicit. Every argument is written out, and every new name is made
@@ -31,8 +31,7 @@ behaviour expand(x: nat, y: nat)
   click cell(x, y, _, _)
   assert some(cell(x, y, state: .open, _))
 
-  opened := all(cell(_, _, state: .open, _))
-  for cell(x: x1, y: y1, _, _) in opened
+  for cell(x: x1, y: y1, _, _) in all(cell(_, _, state: .open, _))
     where none(around(x: x1, y: y1, _, mine: true))
   {
     assert none(around(x: x1, y: y1, state: .init, _))
@@ -57,8 +56,7 @@ behaviour unflag(x: nat, y: nat)
 behaviour flag_around(x: nat, y: nat)
   where some(cell(x, y, _, _))
 {
-  neighbours := all(around(x, y, state: .init, _))
-  for cell(x: x1, y: y1, _, _) in neighbours {
+  for cell(x: x1, y: y1, _, _) in all(around(x, y, state: .init, _)) {
     flag(x: x1, y: y1)
   }
 }
@@ -68,6 +66,11 @@ behaviour flag_around(x: nat, y: nat)
 
 - `nat`: a non-negative integer. A page value that isn't one doesn't match
   (`"-1"`, `"1.5"` and `"abc"` all fail). Intentional, not `num`.
+  - A number computed in the spec is checked **when the spec runs**:
+    `cell(x: x - 1, y, _, _)` is fine until `x` is 0, and then the run fails
+    with a type error. In a `where`, that happens if any candidate gets there.
+  - Only arguments are checked. `x - 1` in an attribute (as in `around`) can
+    be negative, and just doesn't match.
 - `bool`: the page value must be exactly `"true"` or `"false"`. A missing or
   empty attribute is invalid and never matches.
 - `enum`: see below.
@@ -99,6 +102,18 @@ A JSX-like literal is **data**: a description of one element.
 
 - `<any>` matches any tag. Attributes match partially. Nesting means
   descendant (see `SEMANTICS.md`).
+- Tags can be custom elements: `<my-cell />`.
+- **An attribute with no value** only has to be there, whatever its value:
+  `<button disabled />`.
+- **Children** are other literals, text, or a pattern in braces:
+  `<div>{cell(x, y, _, _)}</div>`. Like any nesting, that's a `cell` anywhere
+  inside the `div`.
+- **Text** has to be the whole text of the element, or of something inside it.
+  Case matters. Spaces and line breaks around it don't, and several in a row
+  count as one.
+  - `<button>Save</button>` matches `<button><i></i> Save</button>` and
+    `<button><b>Save</b> (3)</button>`, but not `<button>Save as</button>`.
+  - Text containing `{` or `<` goes in a string: `<p>{"a < b"}</p>`.
 - **An attribute value is a value or a matcher:**
   - a value: `"open"`, `3`, `x`, `x - 1`.
   - `within(a, b)`: any number from `a` to `b`, inclusive.
@@ -222,7 +237,7 @@ invariant cells_are_unique(x: nat, y: nat)
   It's checked on load and after every action of every behaviour.
 - It's written like a behaviour, but **`where` means every match**, not one
   picked at random.
-- The body can only contain `assert` and `if`. An invariant can't be called.
+- The body can only contain `assert`. An invariant can't be called.
 - It only sees the page as it is now, so it can't compare before and after.
 
 ### Statements
@@ -232,31 +247,28 @@ invariant cells_are_unique(x: nat, y: nat)
 | `click p` | Click the one element matching `p`. |
 | `right click p` | The same, with the right mouse button (`contextmenu`). |
 | `assert cond` | Fail the test if `cond` is false. |
-| `if cond { ... }` | Run the block only if `cond` holds when it's reached. |
-| `name := all(p)` | Read every element matching `p` now, and name the list. |
-| `for d in list where cond { ... }` | Read values out of each element through `d` and run the block. The `where` is optional. |
-| `pick d in list where cond` | Pick one element at random and use its values in the rest of the block. The `where` is optional. |
+| `for d in all(p) where cond { ... }` | Read values out of each element matching `p` through `d` and run the block. The `where` is optional. |
+| `pick d in all(p) where cond` | Pick one element matching `p` at random and use its values in the rest of the block. The `where` is optional. |
 | `name(args)` | Call another behaviour. |
 
 Other actions (`type`, ...) and inputs are out of scope for now.
 
-### `all` and `for ... in`
+### `for ... in all`
 
 - `all(p)` reads the page **when it's reached** (after any earlier actions) and
-  returns a list of snapshots. A snapshot holds an element's attributes at that
-  moment. Later actions don't change the list.
-- `for d in list` reads values out of each snapshot through `d`, a pattern
-  call, e.g. `for cell(x: x1, y: y1, _, _) in neighbours`.
+  gives a list of snapshots. A snapshot holds an element's attributes at that
+  moment. Actions in the block don't change the list.
+- `all(p)` only goes after `in`. It can't be named or passed around.
+- `for d in all(p)` reads values out of each snapshot through `d`, a pattern
+  call, e.g. `for cell(x: x1, y: y1, _, _) in all(around(x, y, _, _))`.
   - The names in `d` are **new names**, filled from the snapshot's attributes,
-    like JS `for (const { x: x1, y: y1 } of neighbours)`.
+    like JS `for (const { x: x1, y: y1 } of cells)`.
   - Every parameter in `d` has to go straight to an attribute. `around` can't be
     used here because it computes `x - 1`. That's why the example finds
     elements with `around` and reads them with `cell`.
   - If a snapshot doesn't fit `d` (e.g. it's missing `data-x`), the spec fails
     at that line.
   - Identical sets of values are de-duplicated (as for `forAll`).
-- `all(...)` can also be written inline:
-  `for cell(x: x1, y: y1, _, _) in all(cell(_, _, state: .open, _)) { ... }`.
 
 ### `pick`
 
@@ -277,6 +289,9 @@ pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
 - `some(p)`: at least one element matches `p`.
 - `none(p)`: no element matches `p`. This is the way to say "all":
   "every neighbour is open" is written as "no neighbour is not open".
+  - There's no "not" yet, so "not open" has to list the other cases:
+    `none(around(x, y, _, _) & <any data-state={[State.init, State.flagged]} />)`.
+    A case added to the enum later has to be added here too.
 - `cond and cond`.
 - `len(p) == len(q)`, `len(p) == 3`: how many elements match. `len` goes on the
   left, and `==` is the only comparison.
@@ -286,16 +301,23 @@ pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
 
 ## Variables: making a new name vs using one
 
-- **New names are made in exactly four places:**
+- **New names are made in exactly three places:**
   - pattern, behaviour and invariant parameters,
-  - the left side of `:=`,
   - the names in the pattern on the left of a `for ... in`,
   - the names in the pattern on the left of a `pick ... in`.
 - **Everywhere else, a name is a use.** `cell(x: x1, y: y1, _, _)` means the cell
   at the existing `x1, y1`. A name that hasn't been made yet is an error.
 - **Reusing a name that's already in scope (shadowing) is an error.**
-  `for cell(x, y, _, _) in neighbours` inside a behaviour that already has
-  `x, y` has to rename them: `for cell(x: x1, y: y1, _, _) in neighbours`.
+  `for cell(x, y, _, _) in all(...)` inside a behaviour that already has
+  `x, y` has to rename them: `for cell(x: x1, y: y1, _, _) in all(...)`.
+  - This is only about variables. Patterns aren't values, so a variable and a
+    pattern can have the same name: which one is meant depends on whether a
+    value or a pattern goes there.
+- **Reserved words can't be used as names:** `enum`, `pattern`, `behaviour`,
+  `invariant`, `is`, `where`, `and`, `click`, `right`, `assert`, `for`, `pick`,
+  `in`, `all`, `some`, `none`, `len`, `within`, `true`, `false`, `nat`, `bool`,
+  `_`. Enum cases, tags and attributes can be any of these (`Side.right`),
+  because they're the page's words.
 
 ## Implementation
 
@@ -306,7 +328,7 @@ engine: `npx tsx src/cli.ts app.spec app.html`.
 - **Checked at compile time:** every behaviour is built once with stand-in
   values, entering every `for` body and everything after a `pick`. That catches:
   - names, labels and argument counts,
-  - types and enum cases,
+  - types and enum cases (except whether a computed number is a `nat`),
   - reusing a name,
   - reading values back through a pattern that computes with its parameters
     (`x - 1`),
@@ -315,15 +337,12 @@ engine: `npx tsx src/cli.ts app.spec app.html`.
   Errors report `file:line`.
 - **Compiled as:**
   - `where` → `pre` + leading `assume`s.
-  - `if` → `when`.
+  - the `where` of a `for` → `when`.
   - `for d in all(p)` → `forAll` of `p` and `d` combined, preceded by a check
     that every element of `p` fits `d`.
 - **Restrictions for now:**
   - The pattern after `for` or `pick` may only contain new names and `_`. Filter in
     `all(...)` instead.
-  - A list from `:=` can't be read after an action (a click or a behaviour
-    call) that comes between `:=` and the `for` or `pick`. That would need a real
-    snapshot, which isn't implemented. It's a compile error for now.
   - The candidates come from the first `some(...)` in `where` that reads every
     parameter. Parameters split across several `some(...)` clauses aren't
     supported.

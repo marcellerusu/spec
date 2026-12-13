@@ -99,8 +99,8 @@ describe('invariants', () => {
   test('mistakes', () => {
     const fails = (src: string, message: RegExp) => assert.throws(() => compile(HEADER + src), message)
     const where = `(x: nat, y: nat) where some(cell(x, y, _, _))`
-    fails(`invariant i${where} { click cell(x, y, _, _) }`, /can only contain `assert` and `if`/)
-    fails(`invariant i${where} { if some(cell(x, y, _, _)) { i(x, y) } }`, /can only contain `assert` and `if`/)
+    fails(`invariant i${where} { click cell(x, y, _, _) }`, /can only contain `assert`/)
+    fails(`invariant i${where} { i(x, y) }`, /can only contain `assert`/)
     fails(`invariant i${where} {} behaviour b${where} { i(x, y) }`, /`i` is an invariant: it's checked after every action/)
     fails(`invariant i(x: nat) { }`, /invariant `i` needs a `where some/)
     fails(`invariant i${where} { assert some(cell(x: z, y, _, _)) }`, /unknown name `z`/)

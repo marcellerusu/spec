@@ -17,6 +17,15 @@
 
   const quote = (s) => '"' + s.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ') + '"'
 
+  const squash = (s) => s.replace(/\s+/g, ' ').trim()
+
+  // whether `text` is the whole text of `el`, or of an element or a piece of text inside it
+  const hasText = (el, text) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
+    for (let n = el; n; n = walker.nextNode()) if (squash(n.textContent) === text) return true
+    return false
+  }
+
   // CSS narrows candidates: tag, string values exactly, everything else by presence
   const selector = (node) => {
     const tags = [...new Set(node.tags)]
@@ -32,7 +41,7 @@
   const match = (el, node, b) => {
     b = { ...b }
     for (const [name, value] of node.attrs) {
-      if (typeof value === 'string') continue
+      if (typeof value === 'string' || value.$present) continue // checked by the selector
       const actual = el.getAttribute(name)
       if (typeof value === 'number') {
         if (parse('num', actual) !== value) return []
@@ -51,6 +60,7 @@
         b[value.$var] = v
       }
     }
+    if (!node.texts.every((text) => hasText(el, text))) return []
     let results = [b]
     for (const child of node.children)
       results = results.flatMap((r) => [...el.querySelectorAll(selector(child))].flatMap((d) => match(d, child, r)))
@@ -72,7 +82,7 @@
       for (const { b } of matches(document, node)) seen.set(key(b), b)
       return [...seen.values()]
     },
-    // [{kind: 'some' | 'none', node} | {kind: 'fits', node, read} | {kind: 'count', l, r}] -> [boolean]
+    // [{kind: 'some' | 'none', node} | {kind: 'fits', node, read} | {kind: 'count', l, r} | {kind: 'invalid'}] -> [boolean]
     // fits: every element matching `node` also matches `read` (read through another pattern)
     // count: both sides are the same number, where a pattern stands for how many elements match it
     check: (conds) => {
@@ -80,6 +90,7 @@
       const count = (side) => (typeof side === 'number' ? side : elements(side).length)
       return conds.map((c) =>
         c.kind === 'fits' ? elements(c.node).every((el) => el.matches(selector(c.read)) && match(el, c.read, {}).length > 0)
+        : c.kind === 'invalid' ? false
         : c.kind === 'count' ? count(c.l) === count(c.r)
         : matches(document, c.node).length > 0 === (c.kind === 'some'),
       )

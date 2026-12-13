@@ -76,6 +76,7 @@ export type Cond =
   | { kind: 'some' | 'none'; node: PNode }
   | { kind: 'fits'; node: PNode; read: PNode }
   | { kind: 'count'; l: PNode | number; r: PNode | number } // l == r, a pattern being how many elements match it
+  | { kind: 'invalid'; message: string; where: Where } // a value had the wrong type: fails the run when it's reached
 
 /** Some element matches `p`. */
 export const some = (p: Base<any>): Cond => ({ kind: 'some', node: p.node })
@@ -86,6 +87,7 @@ const showCount = (n: PNode | number) => (typeof n === 'number' ? String(n) : `l
 const showCond = (c: Cond) =>
   c.kind === 'fits' ? `every ${display(c.node)} fits ${display(c.read)}`
   : c.kind === 'count' ? `${showCount(c.l)} == ${showCount(c.r)}`
+  : c.kind === 'invalid' ? c.message
   : `${c.kind}(${display(c.node)})`
 
 // ---- commands (data) --------------------------------------------------------
@@ -202,11 +204,12 @@ async function checkInvariants(when: string): Promise<void> {
     let applied = false
     let failure: Failure | undefined
     for (const { c, guard, body } of built[n]) {
-      const applies = ok.slice(k, (k += guard.length)).every(Boolean)
+      const guards = ok.slice(k, (k += guard.length))
       const results = ok.slice(k, (k += condsOf(body).length))
-      if (!applies || failure) continue
-      applied = true
+      if (failure) continue
       try {
+        if (!allPass(guard, guards)) continue
+        applied = true
         replay(body, results)
       } catch (e) {
         if (!(e instanceof Failure)) throw e
@@ -265,6 +268,15 @@ async function holds(conds: Cond[]): Promise<boolean[]> {
   return page().evaluate(`(${ENGINE}).check(${JSON.stringify(conds)})`)
 }
 
+// `ok` is what `holds` said about `cond`: a condition that couldn't be checked isn't just false
+function passes(cond: Cond, ok: boolean): boolean {
+  if (cond.kind === 'invalid') throw new Failure(cond.message, cond.where)
+  return ok
+}
+
+// whether all of `conds` hold, stopping at the first that doesn't
+const allPass = (conds: Cond[], ok: boolean[]) => conds.every((c, i) => passes(c, ok[i]))
+
 type Guard = { cond: Cond; where?: Where }
 
 // What must hold before `b` can start with `c`, without running anything:
@@ -293,6 +305,7 @@ async function choose(b: Behaviour<any>): Promise<unknown> {
   let k = 0
   guards.forEach((g, i) => {
     const bad = ok.slice(k, (k += g.length)).indexOf(false)
+    if (bad >= 0) passes(g[bad].cond, false)
     if (bad < 0) enabled.push(all[i])
     else failing.set(describe(g[bad]), (failing.get(describe(g[bad])) ?? 0) + 1)
   })
@@ -310,6 +323,7 @@ async function enter(b: Behaviour<any>, c: unknown, checked: boolean, where?: Wh
     const guard = guardOf(b, c, true, where)
     const bad = (await holds(guard.map((g) => g.cond))).indexOf(false)
     if (bad >= 0) {
+      passes(guard[bad].cond, false)
       const why = `assume failed in ${b.specName}: ${describe(guard[bad])}`
       // before any action it's only a bad pick; after one, the page isn't in the state the spec led it to
       throw current().acted ? new Failure(why, where) : new Skip(why)
@@ -366,9 +380,9 @@ const condsOf = (cmds: Command[]): Cond[] =>
 function replay(cmds: Command[], ok: boolean[], k = 0): number {
   for (const cmd of cmds)
     if (cmd.kind === 'assert') {
-      if (!ok[k++]) throw new Failure(cmd.message, cmd.where)
+      if (!passes(cmd.cond, ok[k++])) throw new Failure(cmd.message, cmd.where)
     } else if (cmd.kind === 'when') {
-      if (ok[k++]) k = replay(cmd.body, ok, k)
+      if (passes(cmd.cond, ok[k++])) k = replay(cmd.body, ok, k)
       else k += condsOf(cmd.body).length
     }
   return k
@@ -380,7 +394,7 @@ async function exec(cmd: Command): Promise<void> {
       throw misplaced(cmd)
     case 'assert': {
       const [ok] = await holds([cmd.cond])
-      if (!ok) throw new Failure(cmd.message, cmd.where)
+      if (!passes(cmd.cond, ok)) throw new Failure(cmd.message, cmd.where)
       return
     }
     case 'press':
@@ -410,7 +424,7 @@ async function exec(cmd: Command): Promise<void> {
       const guards = bindings.map((b) => cmd.guard(b))
       const ok = await holds(guards.flat())
       let k = 0
-      const enabled = bindings.filter((_, n) => ok.slice(k, (k += guards[n].length)).every(Boolean))
+      const enabled = bindings.filter((_, n) => allPass(guards[n], ok.slice(k, (k += guards[n].length))))
       if (!enabled.length) throw new Skip(`nothing to pick: ${cmd.where ? `${cmd.where.file}:${cmd.where.line}: ` : ''}${cmd.label}`)
       const b = enabled[Math.floor(Math.random() * enabled.length)]
       try {
@@ -423,7 +437,7 @@ async function exec(cmd: Command): Promise<void> {
     }
     case 'when': {
       const [ok] = await holds([cmd.cond])
-      if (ok) await execAll(cmd.body, false)
+      if (passes(cmd.cond, ok)) await execAll(cmd.body, false)
       return
     }
     case 'call':
