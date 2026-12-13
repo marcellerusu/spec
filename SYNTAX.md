@@ -1,7 +1,7 @@
 # Syntax: proposed spec language
 
-A standalone syntax for specs, replacing the TS/JSX embedding in
-`minesweeper.tsx`. It keeps the meaning in `SEMANTICS.md` (patterns match the
+A standalone syntax for specs, replacing the TS/JSX embedding.
+It keeps the meaning in `SEMANTICS.md` (patterns match the
 live DOM, behaviours are data, state lives in the DOM). This file covers the
 surface syntax and the few places where the meaning changes.
 
@@ -300,7 +300,7 @@ pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
 
 `src/lang/` compiles a `.spec` file into the runtime's existing data (patterns,
 conditions, commands, behaviours), so `.spec` and `.tsx` specs run on the same
-engine: `npx tsx src/cli.ts minesweeper.spec minesweeper.html`.
+engine: `npx tsx src/cli.ts app.spec app.html`.
 
 - **Checked at compile time:** every behaviour is built once with stand-in
   values, entering every `for` body and everything after a `pick`. That catches:

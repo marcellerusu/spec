@@ -209,7 +209,7 @@ A pattern is JSX that describes what part of the DOM looks like.
 ## Running
 
 - A spec file exports its behaviours. Every exported behaviour runs against
-  the app: `npx tsx src/cli.ts minesweeper.tsx minesweeper.html [--runs N]`
+  the app: `npx tsx src/cli.ts spec.tsx app.html [--runs N]`
   (20 runs by default).
 - Runs are independent, so they run in parallel on separate pages
   (`--concurrency N`, default: up to 8).
@@ -231,5 +231,5 @@ A pattern is JSX that describes what part of the DOM looks like.
 
 ## Open
 
-- Inputs (`input({default})`): still part of the model, but unused in minesweeper right now.
+- Inputs (`input({default})`): still part of the model, but unused right now.
 - Other actions (`type`, ...).
