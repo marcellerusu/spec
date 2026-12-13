@@ -1,4 +1,4 @@
-// Parser for the spec language (see SYNTAX.md). Produces a plain AST; all
+// Parser for the spec language (see SPEC.md). Produces a plain AST; all
 // checking of names, labels and types happens in compile.ts.
 
 import { lex, SpecSyntaxError, type Token } from './lexer.ts'

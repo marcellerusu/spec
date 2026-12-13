@@ -1,4 +1,4 @@
-// Compiles the spec language (see SYNTAX.md) into the runtime's data: patterns
+// Compiles the spec language (see SPEC.md) into the runtime's data: patterns
 // (PNode), conditions and commands, wrapped as behaviours. The runtime runs
 // them exactly as it runs specs written in TS.
 //

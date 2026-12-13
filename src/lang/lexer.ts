@@ -1,4 +1,4 @@
-// Tokens for the spec language (see SYNTAX.md).
+// Tokens for the spec language (see SPEC.md).
 
 export type Token =
   | { t: 'ident'; v: string; line: number; col: number }
