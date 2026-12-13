@@ -39,7 +39,8 @@ export type Cond = Pos &
 
 export type Stmt = Pos &
   (
-    | { k: 'press'; button: 'click' | 'rightClick'; pattern: Expr }
+    | { k: 'press'; button: 'click' | 'rightClick' | 'hover'; pattern: Expr }
+    | { k: 'keypress'; key: string }
     | { k: 'assert'; conds: Cond[] }
     | { k: 'for'; read: Expr; all: Expr; where: Cond[]; body: Stmt[] } // for read in all(all)
     | { k: 'pick'; read: Expr; all: Expr; where: Cond[] }
@@ -56,7 +57,7 @@ export type Decl = Pos &
 // Words with a meaning in the language, so nothing can be named after them. Enum cases,
 // tags and attributes can: they're the page's words, and can't be confused with these.
 const KEYWORDS = new Set(
-  ('enum pattern behaviour invariant is where and click right assert for pick in all some none len within ' +
+  ('enum pattern behaviour invariant is where and click right hover keypress assert for pick in all some none len within ' +
     'true false nat bool _').split(' '),
 )
 
@@ -178,6 +179,12 @@ export function parse(src: string): Decl[] {
     if (is('right') && is('click', 1)) {
       i += 2
       return { k: 'press', button: 'rightClick', pattern: expr(), line }
+    }
+    if (maybe('hover')) return { k: 'press', button: 'hover', pattern: expr(), line }
+    if (maybe('keypress')) {
+      if (!is('.')) err(`expected a key, e.g. .space, found ${show(peek())}`)
+      i++
+      return { k: 'keypress', key: ident('a key'), line }
     }
     if (maybe('assert')) return { k: 'assert', conds: conds(), line }
     if (maybe('for')) {

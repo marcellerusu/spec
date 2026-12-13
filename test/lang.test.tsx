@@ -66,7 +66,7 @@ describe('compile errors', () => {
     ))
 
   test('reserved words can\'t be used as names', () => {
-    for (const word of ['within', 'len', 'click', 'all', 'in', 'true', 'nat', '_']) {
+    for (const word of ['within', 'len', 'click', 'hover', 'keypress', 'all', 'in', 'true', 'nat', '_']) {
       const reserved = new RegExp(`\`${word}\` is a reserved word`)
       fails(`pattern ${word} is <any />`, reserved)
       fails(`enum ${word} { a }`, reserved)
@@ -104,6 +104,21 @@ describe('compile errors', () => {
     fails(`behaviour b() where some(<any data-s="a" data-s="b" />) {}`, /`data-s` is written twice/))
 
   test('there is no spread', () => fails(`pattern p is <any ...cell(_, _, _, _) />`, /expected an attribute name, found "\."/))
+
+  test('keypress needs a known key, and has no target', () => {
+    assert.doesNotThrow(() => compile(`behaviour b() { keypress .space keypress .right }`))
+    fails(`behaviour b() { keypress .spcae }`, /unknown key `\.spcae`: the keys are \.space, \.enter/)
+    fails(`behaviour b() { keypress .toString }`, /unknown key/)
+    fails(`behaviour b() { keypress }`, /expected a key, e\.g\. \.space, found "}"/)
+    fails(`behaviour b() { keypress :space }`, /expected a key, e\.g\. \.space, found ":"/)
+    fails(`behaviour b() { keypress .space <button /> }`, /expected a statement, found "<"/)
+    fails(`behaviour b() { keypress .space cell(_, _, _, _) }`, /`cell` is a pattern/)
+  })
+
+  test('an invariant can\'t act on the page', () => {
+    for (const action of ['hover <button />', 'keypress .space'])
+      fails(`behaviour b() {} invariant i(x: nat) where some(<any data-x={x} />) { ${action} }`, /can only contain `assert`/)
+  })
 
   test('syntax errors give a line', () => assert.throws(() => compile('pattern p is <any', 'f.spec'), /^Error: f\.spec:1:/))
 })
@@ -423,5 +438,22 @@ describe('pick', () => {
     fails(`behaviour b() { ${pick} click cell(x: z, y: j, _, _) }`, /unknown name `z`/)
     fails(`behaviour b() { ${pick} ${pick} }`, /`i` is already defined/)
     fails(`behaviour b() { ${pick} where some(cell(x: z, y: j, _, _)) }`, /unknown name `z`/)
+  })
+})
+
+describe('hover and keypress', () => {
+  test('run from a spec, and invariants are checked after them', async () => {
+    const { b, i } = compile(`behaviour b(x: nat) where some(<any data-x={x} />) { hover <any data-x={x} /> keypress .down assert some(<any data-s="moved" />) }
+      invariant i(x: nat) where some(<any data-x={x} />) { assert none(<any data-bad />) }`)
+    const app = (over: string, key: string) =>
+      html(`<p data-x="1" onmouseenter="${over}">p</p><script>onkeydown = (e) => { const p = document.querySelector('p:hover'); ${key} }</script>`)
+    const broken = (after: RegExp) => (e: unknown) => e instanceof Violation && after.test(e.broken[0].failure.message)
+    await app('', `if (e.key === 'ArrowDown') p.dataset.s = 'moved'`)
+    await start(b, newRun([i]))
+    await page.mouse.move(-1, -1)
+    await app(`this.dataset.bad = ''`, '')
+    await assert.rejects(start(b, newRun([i])), broken(/after hover in/))
+    await app('', `p.dataset.bad = ''`)
+    await assert.rejects(start(b, newRun([i])), broken(/after keypress \.down in/))
   })
 })

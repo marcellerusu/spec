@@ -36,6 +36,41 @@ behaviour chord(x: nat, y: nat)
   assert none(around(x, y, state: .init, mine: false))
 }
 
+behaviour flag_by_spacebar(x: nat, y: nat)
+  where some(cell(x, y, state: .init, _))
+{
+  hover cell(x, y, _, _)
+  keypress .space
+  assert some(cell(x, y, state: .flagged, _))
+}
+
+behaviour unflag_by_spacebar(x: nat, y: nat)
+  where some(cell(x, y, state: .flagged, _))
+{
+  hover cell(x, y, _, _)
+  keypress .space
+  assert some(cell(x, y, state: .init, _))
+}
+
+behaviour flag_then_unflag_by_spacebar(x: nat, y: nat)
+  where some(cell(x, y, state: .init, _))
+{
+  flag_by_spacebar(x, y)
+  unflag_by_spacebar(x, y)
+}
+
+// the spacebar is about the cell under the mouse, not the last one clicked
+behaviour spacebar_ignores_last_clicked(x: nat, y: nat)
+  where some(cell(x, y, state: .init, _))
+{
+  flag(x, y)
+
+  pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .init, _))
+
+  flag_by_spacebar(x: i, y: j)
+  assert some(cell(x, y, state: .flagged, _))
+}
+
 behaviour flag(x: nat, y: nat)
   where some(cell(x, y, state: .init, _))
 {

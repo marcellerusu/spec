@@ -95,7 +95,8 @@ const showCond = (c: Cond) =>
 export type Command =
   | { kind: 'assume'; cond: Cond; where?: Where }
   | { kind: 'assert'; cond: Cond; message: string; where?: Where }
-  | { kind: 'press'; name: 'click' | 'rightClick'; node: PNode; wait?: number; where?: Where }
+  | { kind: 'press'; name: 'click' | 'rightClick' | 'hover'; node: PNode; wait?: number; where?: Where }
+  | { kind: 'keypress'; key: Key; wait?: number; where?: Where }
   | { kind: 'forAll'; node: PNode; body: (b: any) => Commands; where?: Where; label?: string }
   | { kind: 'pick'; node: PNode; guard: (b: any) => Cond[]; body: (b: any) => Commands; where?: Where; label: string }
   | { kind: 'when'; cond: Cond; body: Command[] }
@@ -116,10 +117,32 @@ export const click = (p: Base<{}>, options: { wait?: number } = {}): Command => 
 /** Like `click`, with the right mouse button (fires `contextmenu`, e.g. to flag a cell). */
 export const rightClick = (p: Base<{}>, options: { wait?: number } = {}): Command => press('rightClick', p, options)
 
-function press(name: 'click' | 'rightClick', p: Base<{}>, options: { wait?: number }): Command {
+function press(name: 'click' | 'rightClick' | 'hover', p: Base<{}>, options: { wait?: number }): Command {
   if (varsOf(p.node).length) throw new Error(`${name}: pattern has free variables, fill them first: ${display(p.node)}`)
   return { kind: 'press', name, node: p.node, wait: options.wait, where: caller() }
 }
+
+/** Move the mouse over the one element matching `p`. It stays there until something else moves it. */
+export const hover = (p: Base<{}>, options: { wait?: number } = {}): Command => press('hover', p, options)
+
+/** The keys a spec can press, and what the browser calls them. */
+export const KEYS = {
+  space: ' ',
+  enter: 'Enter',
+  escape: 'Escape',
+  tab: 'Tab',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  up: 'ArrowUp',
+  down: 'ArrowDown',
+  left: 'ArrowLeft',
+  right: 'ArrowRight',
+} as const
+export type Key = keyof typeof KEYS
+export const isKey = (name: string): name is Key => Object.hasOwn(KEYS, name)
+
+/** Press and release `key`. It goes to the page: which element it's about is up to the app. */
+export const keypress = (key: Key, options: { wait?: number } = {}): Command => ({ kind: 'keypress', key, wait: options.wait, where: caller() })
 
 /** For every binding of `p`'s variables on the page (read when this is reached), run `body`. */
 export const forAll = <V>(p: Base<V>, body: (v: V) => Commands): Command => ({ kind: 'forAll', node: p.node, body, where: caller() })
@@ -397,8 +420,17 @@ async function exec(cmd: Command): Promise<void> {
       if (!passes(cmd.cond, ok)) throw new Failure(cmd.message, cmd.where)
       return
     }
-    case 'press':
-      return pressNow(cmd)
+    case 'press': {
+      const { name, node, where } = cmd
+      const target = page().locator(`spec=${encodeURIComponent(JSON.stringify(node))}`)
+      const n = await target.count()
+      if (n !== 1) throw new Failure(`${name}: expected exactly 1 element matching ${display(node)}, found ${n}`, where)
+      return act(name, cmd, () =>
+        name === 'hover' ? target.hover({ timeout: TIMEOUT_MS }) : target.click({ button: name === 'click' ? 'left' : 'right', timeout: TIMEOUT_MS }),
+      )
+    }
+    case 'keypress':
+      return act(`keypress .${cmd.key}`, cmd, () => page().keyboard.press(KEYS[cmd.key]))
     case 'forAll': {
       const bindings = await findAll<unknown>({ node: cmd.node } as Base<unknown>)
       const bodies = bindings.map((b) => flat(cmd.body(b)))
@@ -445,14 +477,12 @@ async function exec(cmd: Command): Promise<void> {
   }
 }
 
-async function pressNow({ name, node, wait, where }: Command & { kind: 'press' }) {
-  const target = page().locator(`spec=${encodeURIComponent(JSON.stringify(node))}`)
-  const n = await target.count()
-  if (n !== 1) throw new Failure(`${name}: expected exactly 1 element matching ${display(node)}, found ${n}`, where)
+// does something to the page, waits for it to settle, then checks the invariants
+async function act(name: string, { wait, where }: { wait?: number; where?: Where }, action: () => Promise<void>) {
   current().acted = true
   // armed before the action, so the work it starts (timers, requests) is seen
   await page().evaluate(`(${SETTLE}).arm()`)
-  await target.click({ button: name === 'click' ? 'left' : 'right', timeout: TIMEOUT_MS })
+  await action()
   const why = await page().evaluate(`(${SETTLE}).wait(${wait ?? QUIET_MS}, ${TIMEOUT_MS})`)
   if (why) throw new Failure(`page didn't settle within ${TIMEOUT_MS}ms after the action: ${why}`, where)
   const at = where ? ` (${where.file}:${where.line}: ${where.code})` : ''

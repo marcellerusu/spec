@@ -163,7 +163,7 @@ A JSX-like literal is **data**: a description of one element.
 ### What a match is
 
 - **The root is the subject.** A match is the outermost element of the pattern.
-  `some`, `none`, `len`, `all` and `click` all refer to that element.
+  `some`, `none`, `len`, `all`, `click` and `hover` all refer to that element.
 - **Bounds come for free.** A coordinate that isn't on the board simply never
   matches, so `none(...)` is naturally safe at the edges.
 
@@ -322,6 +322,8 @@ error.
 |---|---|
 | `click p` | Click the one element matching `p`. |
 | `right click p` | The same, with the right mouse button. |
+| `hover p` | Move the mouse over the one element matching `p`. |
+| `keypress .key` | Press a key. |
 | `assert cond` | Fail the test if `cond` is false. |
 | `for d in all(p) where cond { ... }` | Run the block for each set of values `d` reads from the elements matching `p`. The `where` is optional. |
 | `pick d in all(p) where cond` | Take one of those sets at random and use its values in the rest of the block. The `where` is optional. |
@@ -335,6 +337,29 @@ error.
 - The runner then waits for the page to **settle** before carrying on: no DOM
   changes, and no short timers or requests still pending. If that takes more than
   5s, the run fails. The exact rule is in [Settling](#settling).
+
+### `hover`
+
+- `p` must match **exactly one** element, or the run fails.
+- It moves the real mouse, so `:hover` and mouse events work as they do for a
+  user. The mouse stays there until another `hover` or a click moves it.
+- Every run starts with the mouse off the page.
+- The runner then waits for the page to settle, the same as after a `click`.
+
+### `keypress`
+
+```
+hover cell(x, y, _, _)
+keypress .space
+```
+
+- The keys are `.space`, `.enter`, `.escape`, `.tab`, `.backspace`, `.delete`,
+  `.up`, `.down`, `.left` and `.right`. Any other is a compile error.
+- **It has no target.** A key goes to the page, and the app decides which element
+  it's about. If that's the one under the mouse, say so with a `hover` first.
+- It's a real key press, so the browser does what it normally does: after a
+  `click` on a `<button>`, `.space` clicks it again, unless the app prevents that.
+- The runner then waits for the page to settle, the same as after a `click`.
 
 ### `for ... in all`
 
@@ -410,7 +435,7 @@ invariant cells_are_unique(x: nat, y: nat)
 ### Reserved words
 
 These can't be used as names: `enum`, `pattern`, `behaviour`, `invariant`, `is`,
-`where`, `and`, `click`, `right`, `assert`, `for`, `pick`, `in`, `all`, `some`,
+`where`, `and`, `click`, `right`, `hover`, `keypress`, `assert`, `for`, `pick`, `in`, `all`, `some`,
 `none`, `len`, `within`, `true`, `false`, `nat`, `bool`, `_`. Enum cases, tags and
 attributes can be any of these (`Side.right`), because they're the page's words.
 
@@ -482,7 +507,7 @@ on the same engine.
   to be slow.
 - The root is matched with CSS, then children are checked against its descendants
   in JS. That's equivalent to `a:has(b)`, and variables can be read from any level.
-- `click` and `right click` use the same code as a Playwright custom selector
+- `click`, `right click` and `hover` use the same code as a Playwright custom selector
   engine.
 
 ### Round trips
@@ -522,6 +547,7 @@ starts instead.
 ## Open
 
 - Other actions (`type`, ...), and the inputs they would need.
+- Other keys for `keypress` (letters, digits), and modifiers (ctrl, shift).
 - A "not" for conditions.
 - Candidates from several `some(...)` clauses: today one has to read every
   parameter.

@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
 import { display, varsOf, type Any, type Kind, type PNode, type Value, type Var, type Within } from '../pattern.ts'
-import { behaviour as makeBehaviour, invariant as makeInvariant, type Behaviour, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
+import { behaviour as makeBehaviour, invariant as makeInvariant, isKey, KEYS, type Behaviour, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
 import { SpecSyntaxError } from './lexer.ts'
 import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Param, type Stmt } from './parser.ts'
 
@@ -393,6 +393,9 @@ class Compiler {
     switch (st.k) {
       case 'press':
         return [{ kind: 'press', name: st.button, node: this.pattern(st.pattern, s), where }]
+      case 'keypress':
+        if (!isKey(st.key)) throw new SpecError(`unknown key \`.${st.key}\`: the keys are ${Object.keys(KEYS).map((k) => `.${k}`).join(', ')}`, st.line)
+        return [{ kind: 'keypress', key: st.key, where }]
       case 'assert':
         return st.conds.map((c) => ({ kind: 'assert', cond: this.cond(c, s), message: 'assert failed', where }))
       case 'call': {

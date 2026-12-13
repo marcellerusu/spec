@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { chromium, selectors, type Browser, type Page } from 'playwright'
-import { and, assert as check, assume, click, forAll, none, num, pattern, pre, rightClick, some, str, when, within } from 'spec'
+import { and, assert as check, assume, click, forAll, hover, keypress, none, num, pattern, pre, rightClick, some, str, when, within } from 'spec'
 import { ENGINE, Failure, Skip, find, findAll, perform, setPage, start } from '../src/runtime.ts'
 
 let browser: Browser
@@ -176,6 +176,39 @@ describe('rightClick', () => {
   test('needs exactly one match', async () => {
     await html(``)
     await assert.rejects(perform(rightClick(cell({ x: 0, y: 0 }))), (e) => e instanceof Failure && /rightClick: .*found 0/.test(e.message))
+  })
+})
+
+describe('hover', () => {
+  test('moves the mouse over the element, and off the last one', async () => {
+    await html(`<b data-x="0" data-y="0">a</b><b data-x="1" data-y="0">b</b>`)
+    for (const x of [0, 1]) {
+      await perform(hover(cell({ x, y: 0 })))
+      assert.deepEqual(await page.locator('b:hover').evaluateAll((els) => els.map((el: any) => el.dataset.x)), [String(x)])
+    }
+  })
+
+  test('needs exactly one match', async () => {
+    await html(``)
+    await assert.rejects(perform(hover(cell({ x: 0, y: 0 }))), (e) => e instanceof Failure && /hover: .*found 0/.test(e.message))
+  })
+})
+
+describe('keypress', () => {
+  test('presses the key, without focusing or clicking anything', async () => {
+    await html(`<button onclick="document.body.dataset.clicked = ''"></button>
+      <script>onkeydown = (e) => { document.body.dataset.state = e.key + ' ' + e.target.tagName }</script>`)
+    for (const [key, name] of [['space', ' '], ['up', 'ArrowUp'], ['enter', 'Enter']] as const) {
+      await perform(keypress(key))
+      assert.equal(await page.locator('body').getAttribute('data-state'), `${name} BODY`)
+    }
+    assert.equal(await find(<body data-clicked />), false)
+  })
+
+  test('waits for a delayed update', async () => {
+    await html(`<script>onkeydown = () => setTimeout(() => (document.body.dataset.state = 'open'), 200)</script>`)
+    await perform(keypress('escape'))
+    assert.equal(await find(open), true)
   })
 })
 
