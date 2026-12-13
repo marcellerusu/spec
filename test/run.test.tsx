@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { compile } from '../src/lang/compile.ts'
-import { run } from '../src/run.ts'
+import { run, verdict } from '../src/run.ts'
 
 describe('run', () => {
   test('a run starts with the mouse off the page', async () => {
@@ -29,6 +29,25 @@ describe('run', () => {
       ['inner(input: .key)', 0, 3, [{ name: 'outer(input: .key)', passed: 0, failed: 3 }]],
       ['outer(input: .mouse)', 3, 0, []],
       ['outer(input: .key)', 0, 3, []],
+    ])
+  })
+
+  test('only what was checked, directly or by a call, is a success', async () => {
+    const results = await run(
+      compile(`behaviour never() where some(<nope />) {}
+        behaviour called() where some(<b />) {}
+        behaviour caller() { keypress .up called() }
+        behaviour fails() { assert some(<nope />) }
+        invariant unmatched(x: nat) where some(<nope data-x={x} />) { assert some(<p />) }`),
+      `data:text/html,${encodeURIComponent(`<p><script>onkeydown = () => document.body.append(document.createElement('b'))</script>`)}`,
+      { runs: 2, concurrency: 1 },
+    )
+    assert.deepEqual(results.map((r) => [r.name, r.passed, verdict(r)]), [
+      ['never', 0, '?'],
+      ['called', 0, '✓'], // skipped on its own, but `caller` ran it
+      ['caller', 2, '✓'],
+      ['fails', 0, '✗'],
+      ['unmatched', 0, '?'],
     ])
   })
 })

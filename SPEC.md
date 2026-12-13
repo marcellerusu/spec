@@ -139,6 +139,8 @@ A JSX-like literal is **data**: a description of one element.
   `<button disabled />`.
 - **An attribute value is a value or a matcher:**
   - a value: `"open"`, `3`, `x`, `x - 1`.
+    - Arithmetic is `+`, `-` and `*`, with parentheses. `*` binds tighter. It works
+      wherever a number does, e.g. `len(p) == width * height`.
     - Strings compare as strings.
     - Numbers compare numerically: `data-x={3}` matches `data-x="3"` and
       `data-x="3.0"`.
@@ -510,7 +512,7 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 ### The report
 
 - Each behaviour gets its passed, skipped and failed counts. The exit code is 1
-  if anything failed.
+  if anything failed, or was never checked (`?`, below).
 - Failures are grouped by assertion line and show:
   - the spec line that failed,
   - the variable values each behaviour (and each `for`) was running with
@@ -522,7 +524,7 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 - For an invariant, the report counts checks, not runs.
 - `?` means nothing was actually checked: a behaviour where every run was skipped
   and which no other behaviour called, or an invariant that never had a match to
-  check.
+  check. It counts as a failure: otherwise an app with an empty page would pass.
 
 ## Implementation notes
 

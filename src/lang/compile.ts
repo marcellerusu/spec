@@ -189,7 +189,9 @@ class Compiler {
           throw new SpecError(`arithmetic needs numbers, got ${this.describe(v)}`, e.line)
         }
         if (e.k === 'neg') return -num(e.e)
-        return e.op === '+' ? num(e.l) + num(e.r) : num(e.l) - num(e.r)
+        const l = num(e.l)
+        const r = num(e.r)
+        return e.op === '+' ? l + r : e.op === '-' ? l - r : l * r
       }
       case 'within': {
         const lo = this.expr(e.lo, vars)

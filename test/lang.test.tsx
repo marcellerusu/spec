@@ -373,6 +373,9 @@ describe('len', () => {
     await html(cellHtml(0, 0, 'init', 'false') + cellHtml(1, 0, 'init', 'true') + cellHtml(2, 0, 'open', 'false'))
     assert.equal(await check(`assert len(cell(_, _, state: .init, _)) == 2`), true)
     assert.equal(await check(`assert len(cell(_, _, state: .init, _)) == 1 + 2`), false)
+    assert.equal(await check(`assert len(cell(_, _, state: .init, _)) == 2 * 1`), true)
+    assert.equal(await check(`assert len(cell(_, _, state: .init, _)) == 8 - 2 * 3`), true) // `*` binds tighter
+    assert.equal(await check(`assert len(cell(_, _, state: .init, _)) == (4 - 3) * 2`), true)
     assert.equal(await check(`assert len(cell(_, _, state: .flagged, _)) == 0`), true)
     assert.equal(await check(`assert len(cell(_, _, state: .open, _)) == len(cell(_, _, _, mine: true))`), true)
     assert.equal(await check(`assert len(cell(_, _, state: .init, _)) == len(cell(_, _, _, mine: true))`), false)

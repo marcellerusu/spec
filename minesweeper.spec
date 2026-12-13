@@ -2,6 +2,16 @@ enum State { init, open, flagged }
 
 enum Input { mouse, spacebar }
 
+enum Level { beginner, intermediate, expert }
+
+// what the current board was built with
+pattern board(width: nat, height: nat, mines: nat) is
+  <any data-width={width} data-height={height} data-mines={mines} />
+
+// clicking one starts a new game
+pattern level_button(level: Level) is
+  <button data-level={level} />
+
 pattern cell(x: nat, y: nat, state: State, mine: bool) is
   <any data-x={x} data-y={y} data-state={state} data-is-mine={mine} />
 
@@ -34,6 +44,28 @@ invariant cells_are_unique(x: nat, y: nat)
   where some(cell(x, y, _, _))
 {
   assert len(cell(x, y, _, _)) == 1
+}
+
+invariant board_matches_config(width: nat, height: nat, mines: nat)
+  where some(board(width, height, mines))
+{
+  assert len(cell(_, _, _, _)) == width * height
+  assert len(cell(_, _, _, mine: true)) == mines
+}
+
+behaviour choose_level(level: Level) {
+  click level_button(level)
+  match level {
+    .beginner {
+      assert some(board(width: 9, height: 9, mines: 10))
+    }
+    .intermediate {
+      assert some(board(width: 16, height: 16, mines: 40))
+    }
+    .expert {
+      assert some(board(width: 30, height: 16, mines: 99))
+    }
+  }
 }
 
 behaviour chord(x: nat, y: nat, input: Input)

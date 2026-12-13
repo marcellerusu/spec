@@ -117,21 +117,25 @@ function recordCalls(results: Result[], run: Run) {
   }
 }
 
+/** `?`: never checked, neither in its own runs nor when called by another behaviour. Only `✓` is a success. */
+export function verdict(r: Result): '✓' | '✗' | '?' {
+  if (r.failed || r.calledBy.some((c) => c.failed)) return '✗'
+  return r.passed || r.calledBy.some((c) => c.passed) ? '✓' : '?'
+}
+
 export function report(results: Result[]): string {
   const out: string[] = []
   for (const r of results) {
-    const passed = r.passed + r.calledBy.reduce((n, c) => n + c.passed, 0)
-    const failed = r.failed + r.calledBy.reduce((n, c) => n + c.failed, 0)
-    const mark = failed ? '✗' : passed ? '✓' : '?'
+    const mark = verdict(r)
     if (r.kind === 'invariant') {
       out.push(`${mark} ${r.name} (invariant): ${r.passed} checks passed, ${r.failed} failed`)
       if (r.skipped) out.push(`    nothing on the page to check it on: ${r.skipped} checks`)
-      else if (!failed && !passed) out.push(`    never checked: no behaviour ran`)
+      else if (mark === '?') out.push(`    never checked: no behaviour ran`)
     } else {
       out.push(`${mark} ${r.name}: ${r.passed} passed, ${r.skipped} skipped, ${r.failed} failed${r.stopped ? `, ${r.stopped} stopped by a failed invariant` : ''}`)
     }
     for (const c of r.calledBy) out.push(`    called by ${c.name}: ${c.passed} passed, ${c.failed} failed`)
-    if (r.kind === 'behaviour' && !failed && !passed) out.push(`    every run was ${r.stopped ? 'stopped or ' : ''}skipped, so nothing was checked`)
+    if (r.kind === 'behaviour' && mark === '?') out.push(`    every run was ${r.stopped ? 'stopped or ' : ''}skipped, so nothing was checked`)
     for (const s of r.skips) out.push(`    skipped: ${s.reason}${s.count > 1 ? ` (${s.count} runs)` : ''}`)
     for (const f of r.failures) {
       out.push(`    ${f.message}${f.count > 1 ? ` (${f.count} runs)` : ''}`)

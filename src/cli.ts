@@ -2,7 +2,7 @@
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { compileFile } from './lang/compile.ts'
-import { report, run } from './run.ts'
+import { report, run, verdict } from './run.ts'
 
 const args = process.argv.slice(2)
 const flag = (name: string) => {
@@ -28,4 +28,4 @@ if (spec.endsWith('.spec')) {
 } else module = await import(pathToFileURL(resolve(spec)).href)
 const results = await run(module, pathToFileURL(resolve(app)).href, { runs, ...(concurrency && { concurrency }) })
 console.log(report(results))
-process.exit(results.some((r) => r.failed) ? 1 : 0)
+process.exit(results.every((r) => verdict(r) === '✓') ? 0 : 1)

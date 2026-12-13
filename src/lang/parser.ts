@@ -13,7 +13,7 @@ export type Expr = Pos &
     | { k: 'any' } // _
     | { k: 'name'; name: string }
     | { k: 'case'; type?: string; name: string } // .open or State.open
-    | { k: 'binary'; op: '+' | '-'; l: Expr; r: Expr }
+    | { k: 'binary'; op: '+' | '-' | '*'; l: Expr; r: Expr }
     | { k: 'neg'; e: Expr }
     | { k: 'within'; lo: Expr; hi: Expr }
     | { k: 'call'; name: string; args: Arg[] }
@@ -253,11 +253,17 @@ export function parse(src: string): Decl[] {
   }
 
   function sum(): Expr {
-    let l = unary()
+    let l = product()
     while (is('+') || is('-')) {
       const op = toks[i++].v as '+' | '-'
-      l = { k: 'binary', op, l, r: unary(), line: l.line }
+      l = { k: 'binary', op, l, r: product(), line: l.line }
     }
+    return l
+  }
+
+  function product(): Expr {
+    let l = unary()
+    while (maybe('*')) l = { k: 'binary', op: '*', l, r: unary(), line: l.line }
     return l
   }
 
