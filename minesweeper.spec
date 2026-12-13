@@ -36,6 +36,16 @@ behaviour chord(x: nat, y: nat)
   assert none(around(x, y, state: .init, mine: false))
 }
 
+behaviour chord_by_spacebar(x: nat, y: nat)
+  where some(cell(x, y, state: .open, _))
+    and len(around(x, y, state: .flagged, _))
+     == len(around(x, y, _, mine: true))
+{
+  hover cell(x, y, _, _)
+  keypress .space
+  assert none(around(x, y, state: .init, mine: false))
+}
+
 behaviour flag_by_spacebar(x: nat, y: nat)
   where some(cell(x, y, state: .init, _))
 {
@@ -92,7 +102,7 @@ behaviour flag_then_unflag(x: nat, y: nat)
   unflag(x, y)
 }
 
-behaviour play_game(x: nat, y: nat)
+behaviour expand_and_flag_mines(x: nat, y: nat)
   where some(cell(x, y, state: .init, mine: false))
     and none(around(x, y, _, mine: true))
 {
@@ -101,10 +111,30 @@ behaviour play_game(x: nat, y: nat)
   for cell(x: mx, y: my, _, _) in all(cell(_, _, state: .init, mine: true)) {
     flag(x: mx, y: my)
   }
+}
+
+behaviour play_game(x: nat, y: nat)
+  where some(cell(x, y, state: .init, mine: false))
+    and none(around(x, y, _, mine: true))
+{
+  expand_and_flag_mines(x, y)
 
   pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
     where some(around(x: i, y: j, _, mine: true))
       and some(around(x: i, y: j, state: .init, mine: false))
 
   chord(x: i, y: j)
+}
+
+behaviour play_game_by_spacebar(x: nat, y: nat)
+  where some(cell(x, y, state: .init, mine: false))
+    and none(around(x, y, _, mine: true))
+{
+  expand_and_flag_mines(x, y)
+
+  pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
+    where some(around(x: i, y: j, _, mine: true))
+      and some(around(x: i, y: j, state: .init, mine: false))
+
+  chord_by_spacebar(x: i, y: j)
 }
