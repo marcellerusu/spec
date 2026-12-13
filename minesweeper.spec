@@ -1,6 +1,5 @@
 enum State { init, open, flagged }
 
-// how the user does it: the app has to support both
 enum Input { mouse, spacebar }
 
 pattern cell(x: nat, y: nat, state: State, mine: bool) is
@@ -9,6 +8,13 @@ pattern cell(x: nat, y: nat, state: State, mine: bool) is
 pattern around(x: nat, y: nat, state: State, mine: bool) is
   cell(_, _, state, mine)
     & <any data-x={within(x - 1, x + 1)} data-y={within(y - 1, y + 1)} />
+
+behaviour open(x: nat, y: nat)
+  where some(cell(x, y, state: .init, _))
+{
+  click cell(x, y, _, _)
+  assert some(cell(x, y, state: .open, _)) 
+}
 
 behaviour expand(x: nat, y: nat)
   where some(cell(x, y, state: .init, _))
@@ -84,22 +90,15 @@ behaviour flag_then_unflag(x: nat, y: nat, input: Input)
   unflag(x, y, input)
 }
 
-behaviour expand_and_flag_mines(x: nat, y: nat)
+behaviour play_game(x: nat, y: nat, input: Input)
   where some(cell(x, y, state: .init, mine: false))
     and none(around(x, y, _, mine: true))
 {
   expand(x, y)
 
   for cell(x: mx, y: my, _, _) in all(cell(_, _, state: .init, mine: true)) {
-    flag(x: mx, y: my, input: .mouse)
+    flag(x: mx, y: my, input) 
   }
-}
-
-behaviour play_game(x: nat, y: nat, input: Input)
-  where some(cell(x, y, state: .init, mine: false))
-    and none(around(x, y, _, mine: true))
-{
-  expand_and_flag_mines(x, y)
 
   pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
     where some(around(x: i, y: j, _, mine: true))
