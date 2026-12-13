@@ -1,6 +1,6 @@
 import { availableParallelism } from 'node:os'
 import { chromium, selectors, type Page } from 'playwright'
-import { ENGINE, Failure, Skip, Violation, isBehaviour, isInvariant, newRun, start, withPage, type Behaviour, type Invariant, type Run, type Where } from './runtime.ts'
+import { ENGINE, Failure, Skip, Violation, isBehaviour, isInvariant, nameOf, newRun, start, withPage, type Behaviour, type Invariant, type Run, type Where } from './runtime.ts'
 
 export type FailureReport = {
   message: string
@@ -30,6 +30,7 @@ let registered = false
 
 /**
  * Runs every behaviour in `module` against the app at `url`, reloading the page for each run.
+ * One with inputs (see `cases`) is run, and reported, once for each combination of them.
  * Invariants in `module` are checked during all of them, on load and after every action.
  * Runs are independent, so up to `concurrency` of them go at once, each on its own page.
  */
@@ -49,9 +50,10 @@ export async function run(
 
   const empty = (kind: Result['kind'], name: string): Result =>
     ({ kind, name, passed: 0, skipped: 0, failed: 0, stopped: 0, failures: [], skips: [], calledBy: [] })
-  const results = behaviours.map(([name]) => empty('behaviour', name))
+  const variants = behaviours.flatMap(([, behaviour]) => behaviour.cases.map((inputs) => ({ behaviour, inputs })))
+  const results = variants.map(({ behaviour, inputs }) => empty('behaviour', nameOf(behaviour, inputs)))
   const held = new Map(invariants.map(([name, inv]) => [inv, empty('invariant', name)]))
-  const jobs = behaviours.flatMap((_, b) => Array.from({ length: runs }, () => b))
+  const jobs = variants.flatMap((_, b) => Array.from({ length: runs }, () => b))
 
   const browser = await chromium.launch()
   try {
@@ -63,7 +65,7 @@ export async function run(
         pageErrors = []
         await page.goto(url)
         const run = newRun([...held.keys()])
-        const e = await outcome(page, behaviours[b][1], run)
+        const e = await outcome(page, variants[b], run)
         for (const { invariant, applied } of run.checks) held.get(invariant)![applied ? 'passed' : 'skipped']++
         if (e instanceof Violation) {
           results[b].stopped++
@@ -79,8 +81,8 @@ export async function run(
   return [...results, ...held.values()]
 }
 
-const outcome = (page: Page, behaviour: Behaviour<unknown>, run: Run): Promise<unknown> =>
-  withPage(page, () => start(behaviour, run)).then(
+const outcome = (page: Page, { behaviour, inputs }: { behaviour: Behaviour<unknown>; inputs: Record<string, string> }, run: Run): Promise<unknown> =>
+  withPage(page, () => start(behaviour, run, inputs)).then(
     () => undefined,
     (e) => e,
   )

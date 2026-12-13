@@ -293,10 +293,42 @@ If no candidate passes, the run is skipped, and the skip says which `where`
 clause failed most often.
 
 **Where candidates come from:** a `some(...)` in the `where` whose pattern puts
-every parameter straight into an attribute, e.g.
+every parameter (except [inputs](#inputs)) straight into an attribute, e.g.
 `some(cell(x, y, state: .init, _))`. The first one that does lists the
 candidates, and the rest of `where` filters them. If there isn't one, it's an
 error.
+
+### Inputs
+
+```
+enum Input { mouse, spacebar }
+
+behaviour flag(x: nat, y: nat, input: Input)
+  where some(cell(x, y, state: .init, _))
+{
+  match input {
+    .mouse { right click cell(x, y, _, _) }
+    .spacebar {
+      hover cell(x, y, _, _)
+      keypress .space
+    }
+  }
+  assert some(cell(x, y, state: .flagged, _))
+}
+```
+
+An enum parameter that no `some(...)` in the `where` reads is an **input**: its
+value doesn't come from the page. It's for saying the same thing about several
+ways of doing it.
+
+- **The runner runs every case**, each as if it were its own behaviour: with its own
+  runs, and its own line in the report (`flag(input: .spacebar)`). Several inputs run
+  in every combination.
+- A caller passes it like any other argument: `flag(x, y, input: .mouse)`, or
+  `flag(x, y, input)` to pass on its own.
+- Only enums can be inputs, because they have a fixed list of cases. A `nat` or a
+  `bool` always has to be read from the page.
+- An invariant can't have inputs.
 
 ### Calling a behaviour
 
@@ -327,6 +359,7 @@ error.
 | `assert cond` | Fail the test if `cond` is false. |
 | `for d in all(p) where cond { ... }` | Run the block for each set of values `d` reads from the elements matching `p`. The `where` is optional. |
 | `pick d in all(p) where cond` | Take one of those sets at random and use its values in the rest of the block. The `where` is optional. |
+| `match name { .case { ... } }` | Run the block for the case `name` is. |
 | `name(args)` | Call another behaviour. |
 
 ### `click` and `right click`
@@ -391,6 +424,28 @@ pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
 - Its names can be used until the end of the block it's in.
 - If nothing passes, the run is skipped, even after an action.
 
+### `match`
+
+```
+match input {
+  .mouse { click cell(x, y, _, _) }
+  .spacebar {
+    hover cell(x, y, _, _)
+    keypress .space
+  }
+}
+```
+
+- It takes the name of an enum value: an input, or one read from the page
+  (a parameter, or a name from a `for` or `pick`).
+- **Every case needs a block**, exactly one, so a case added to the enum later can't
+  be forgotten. There's no default. A case where nothing happens is written `.open {}`.
+- It looks at the value, not at the page: a `state` read before an action is still
+  the old one after it.
+- Each block is its own scope: names from a `pick` in it end with it.
+- If a behaviour starts with a `match` whose block starts with a call, that call's
+  `where` is part of the behaviour's own for that case, as if the `match` weren't there.
+
 ## Invariants
 
 ```
@@ -435,7 +490,7 @@ invariant cells_are_unique(x: nat, y: nat)
 ### Reserved words
 
 These can't be used as names: `enum`, `pattern`, `behaviour`, `invariant`, `is`,
-`where`, `and`, `click`, `right`, `hover`, `keypress`, `assert`, `for`, `pick`, `in`, `all`, `some`,
+`where`, `and`, `click`, `right`, `hover`, `keypress`, `assert`, `for`, `pick`, `match`, `in`, `all`, `some`,
 `none`, `len`, `within`, `true`, `false`, `nat`, `bool`, `_`. Enum cases, tags and
 attributes can be any of these (`Side.right`), because they're the page's words.
 
@@ -443,8 +498,9 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 
 `npx tsx src/cli.ts app.spec app.html [--runs N] [--concurrency N]`
 
-- Every behaviour in the spec file runs against the one generated app, 20 times
-  by default, starting from whatever page it renders when it loads.
+- Every behaviour in the spec file (and every case of its [inputs](#inputs)) runs
+  against the one generated app, 20 times by default, starting from whatever page
+  it renders when it loads.
 - **Each run reloads the page.** Runs are independent. To reach later states, a
   behaviour calls others and uses `pick`, as `play_game` in `minesweeper.spec`
   does.
@@ -479,7 +535,8 @@ conditions, commands, behaviours). `.tsx` specs build the same data, so both run
 on the same engine.
 
 - **Checked at compile time:** every behaviour is built once with stand-in
-  values, entering every `for` body and everything after a `pick`. That catches:
+  values, entering every `for` body, every block of a `match` and everything after
+  a `pick`. That catches:
   - names, labels and argument counts,
   - types and enum cases (except whether a computed number is a `nat`),
   - reusing a name,
@@ -492,6 +549,8 @@ on the same engine.
 - **Compiled as:**
   - `where` → `pre` + leading `assume`s.
   - the `where` of a `for` → `when`.
+  - `match` → the commands of the block for its case. The value is known when a
+    body is built, so nothing is left to decide while it runs.
   - `for d in all(p)` → `forAll` of `p` and `d` combined, preceded by a check
     that every element of `p` fits `d`.
 

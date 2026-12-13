@@ -15,4 +15,20 @@ describe('run', () => {
     )
     assert.deepEqual(results.map((r) => [r.name, r.passed]), [['over', 2], ['off', 2]])
   })
+
+  test('every case of an input is run and reported on its own', async () => {
+    const results = await run(
+      compile(`enum Input { mouse, key }
+        behaviour inner(input: Input) { match input { .mouse {} .key { assert some(<nope />) } } }
+        behaviour outer(input: Input) { inner(input) }`),
+      'data:text/html,<p>',
+      { runs: 3, concurrency: 1 },
+    )
+    assert.deepEqual(results.map((r) => [r.name, r.passed, r.failed, r.calledBy]), [
+      ['inner(input: .mouse)', 3, 0, [{ name: 'outer(input: .mouse)', passed: 3, failed: 0 }]],
+      ['inner(input: .key)', 0, 3, [{ name: 'outer(input: .key)', passed: 0, failed: 3 }]],
+      ['outer(input: .mouse)', 3, 0, []],
+      ['outer(input: .key)', 0, 3, []],
+    ])
+  })
 })

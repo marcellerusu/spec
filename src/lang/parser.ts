@@ -45,6 +45,7 @@ export type Stmt = Pos &
     | { k: 'for'; read: Expr; all: Expr; where: Cond[]; body: Stmt[] } // for read in all(all)
     | { k: 'pick'; read: Expr; all: Expr; where: Cond[] }
     | { k: 'call'; name: string; args: Arg[] }
+    | { k: 'match'; name: string; arms: (Pos & { name: string; body: Stmt[] })[] }
   )
 
 export type Decl = Pos &
@@ -57,7 +58,7 @@ export type Decl = Pos &
 // Words with a meaning in the language, so nothing can be named after them. Enum cases,
 // tags and attributes can: they're the page's words, and can't be confused with these.
 const KEYWORDS = new Set(
-  ('enum pattern behaviour invariant is where and click right hover keypress assert for pick in all some none len within ' +
+  ('enum pattern behaviour invariant is where and click right hover keypress assert for pick match in all some none len within ' +
     'true false nat bool _').split(' '),
 )
 
@@ -192,6 +193,17 @@ export function parse(src: string): Decl[] {
       return { k: 'for', ...from, body: block(), line }
     }
     if (maybe('pick')) return { k: 'pick', ...readFrom(), line }
+    if (maybe('match')) {
+      const name = newName('the name of an enum value')
+      const arms: (Stmt & { k: 'match' })['arms'] = []
+      eat('{')
+      while (!maybe('}')) {
+        const line = peek().line
+        if (!maybe('.')) err(`expected a case, e.g. .open { ... }, found ${show(peek())}`)
+        arms.push({ name: ident('an enum case'), body: block(), line })
+      }
+      return { k: 'match', name, arms, line }
+    }
     if (t.t === 'ident' && !KEYWORDS.has(t.v) && is('(', 1)) {
       i += 2
       return { k: 'call', name: t.v as string, args: list(')', arg), line }

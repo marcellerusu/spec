@@ -159,6 +159,8 @@ export type Behaviour<V> = ((c?: V) => Command) & {
   [BEHAVIOUR]: true
   specName: string
   node: PNode
+  /** every combination of the values that don't come from the page (one empty combination if they all do) */
+  cases: Record<string, string>[]
   apply(c: V): Base<any>
   build(c: V): Command[]
 }
@@ -172,13 +174,15 @@ export function pre<V>(p: Pattern<V>, body: (c: V) => Commands): Behaviour<V> {
 /**
  * A behaviour from parts: `node` lists the candidates on the page (its variables
  * are the behaviour's values), `apply` fills them in, `body` builds the commands.
+ * `cases` are the values that can't be read from the page: the runner runs each of them.
  * `pre` and the spec language both build behaviours this way.
  */
-export function behaviour<V>(node: PNode, apply: (c: V) => PNode, body: (c: V) => Commands): Behaviour<V> {
+export function behaviour<V>(node: PNode, apply: (c: V) => PNode, body: (c: V) => Commands, cases: Behaviour<V>['cases'] = [{}]): Behaviour<V> {
   const behaviour: Behaviour<V> = Object.assign((c?: V): Command => ({ kind: 'call', behaviour, c, where: caller() }), {
     [BEHAVIOUR]: true as const,
     specName: '(anonymous)',
     node,
+    cases,
     apply: (c: V): Base<any> => ({ node: apply(c) }) as Base<any>,
     build(c: V): Command[] {
       const cmds = flat(body(c))
@@ -189,6 +193,12 @@ export function behaviour<V>(node: PNode, apply: (c: V) => PNode, body: (c: V) =
     },
   })
   return behaviour
+}
+
+/** A behaviour's name in the report, with the inputs it ran with: `chord(input: .mouse)`. */
+export function nameOf(b: Behaviour<any>, c: unknown): string {
+  const inputs = Object.keys(b.cases[0])
+  return inputs.length ? `${b.specName}(${inputs.map((k) => `${k}: .${(c as Record<string, unknown>)[k]}`).join(', ')})` : b.specName
 }
 
 const misplaced = (cmd: Command & { kind: 'assume' }) =>
@@ -265,10 +275,10 @@ export const newRun = (invariants: Invariant[] = []): Run => ({ acted: false, st
 const runs = new AsyncLocalStorage<Run>()
 const current = () => runs.getStore()!
 
-/** Runs a behaviour as the runner does: picks values from the page, then runs it. */
-export const start = (b: Behaviour<any>, run = newRun()) => runs.run(run, async () => {
+/** Runs a behaviour as the runner does: picks values from the page, then runs it. Without `inputs`, any of its cases can be picked. */
+export const start = (b: Behaviour<any>, run = newRun(), inputs?: Record<string, string>) => runs.run(run, async () => {
   await checkInvariants('on page load')
-  await enter(b, undefined, false)
+  await enter(b, await choose(b, inputs && [inputs]), true)
 })
 
 /** Runs commands directly (no behaviour around them). */
@@ -318,9 +328,10 @@ function guardOf(b: Behaviour<any>, c: unknown, given: boolean, where?: Where): 
 const describe = (g: Guard) => (g.where ? `${g.where.file}:${g.where.line}: ${g.where.code}` : showCond(g.cond))
 
 // every value of `b`'s pattern on the page whose guard holds; picks one at random
-async function choose(b: Behaviour<any>): Promise<unknown> {
-  const all = await findAll<unknown>({ node: b.node } as Base<unknown>)
-  if (!all.length) throw new Skip(`nothing on the page matches ${display(b.node)}`)
+async function choose(b: Behaviour<any>, cases = b.cases): Promise<unknown> {
+  const found = await findAll<object>({ node: b.node } as Base<object>)
+  if (!found.length) throw new Skip(`nothing on the page matches ${display(b.node)}`)
+  const all = found.flatMap((c) => cases.map((inputs) => ({ ...c, ...inputs })))
   const guards = all.map((c) => guardOf(b, c, false))
   const ok = await holds(guards.flat().map((g) => g.cond))
   const enabled: unknown[] = []
@@ -354,8 +365,9 @@ async function enter(b: Behaviour<any>, c: unknown, checked: boolean, where?: Wh
   }
   const { stack, calls } = current()
   const caller = stack.at(-1)
-  const done = (ok: boolean) => caller !== undefined && calls.push({ caller, name: b.specName, ok })
-  stack.push(b.specName)
+  const name = nameOf(b, c)
+  const done = (ok: boolean) => caller !== undefined && calls.push({ caller, name, ok })
+  stack.push(name)
   try {
     await execAll(b.build(c), true)
     done(true)

@@ -457,3 +457,59 @@ describe('hover and keypress', () => {
     await assert.rejects(start(b, newRun([i])), broken(/after keypress \.down in/))
   })
 })
+
+describe('inputs and match', () => {
+  const IN = `enum Input { mouse, key } `
+  const W = `where some(cell(x, y, _, _))`
+
+  test('an enum no some(...) reads is an input, with every combination of cases', () => {
+    const m = compile(HEADER + IN + `
+      behaviour one(x: nat, y: nat, input: Input) ${W} {}
+      behaviour two(a: Input, b: Input) {}
+      behaviour read(x: nat, y: nat, state: State) where some(cell(x, y, state, _)) {}`)
+    assert.deepEqual(m.one.cases, [{ input: 'mouse' }, { input: 'key' }])
+    assert.equal(m.two.cases.length, 4)
+    assert.deepEqual(m.read.cases, [{}])
+  })
+
+  test('other parameters still have to be read from the page, and invariants have no inputs', () => {
+    fails(`${IN} behaviour b(x: nat, y: nat, on: bool, input: Input) ${W} {}`, /takes every parameter \(x, y, on\)/)
+    fails(`${IN} invariant i(x: nat, y: nat, input: Input) ${W} {}`, /takes every parameter \(x, y, input\)/)
+  })
+
+  test('mistakes are compile errors, in every block', () => {
+    const b = (body: string) => `${IN} behaviour b(x: nat, y: nat, input: Input) ${W} { ${body} }`
+    fails(b(`match input { .mouse {} }`), /missing \.key/)
+    fails(b(`match input { .mouse {} .key {} .key {} }`), /`\.key` twice/)
+    fails(b(`match input { .mouse {} .touch {} }`), /no case `touch`/)
+    fails(b(`match x { .mouse {} }`), /match needs an enum value/)
+    fails(b(`match nope { .mouse {} }`), /unknown name `nope`/)
+    fails(b(`match input { .mouse {} .key { click cell(x: z, y, _, _) } }`), /unknown name `z`/)
+    fails(b(`match input { .mouse { pick cell(x: i, y: _, _, _) in all(cell(_, _, _, _)) } .key {} } click cell(x: i, y, _, _)`), /unknown name `i`/)
+  })
+
+  test('runs the block for the case, also on a value read from the page', async () => {
+    const { b, each } = compile(HEADER + IN + `
+      behaviour b(input: Input) { match input { .mouse { assert some(<i />) } .key { assert none(<i />) } } }
+      behaviour each() {
+        for cell(_, _, state: s, _) in all(cell(_, _, _, _)) {
+          match s { .init {} .open { assert some(<i />) } .flagged { assert none(<i />) } }
+        }
+      }`)
+    await html(`<i></i><p data-x="0" data-y="0" data-state="open" data-is-mine="false"></p>`)
+    await start(b, newRun(), { input: 'mouse' })
+    await assert.rejects(start(b, newRun(), { input: 'key' }), Failure)
+    await start(each)
+    await html(`<i></i><p data-x="0" data-y="0" data-state="flagged" data-is-mine="false"></p>`)
+    await assert.rejects(start(each), Failure)
+  })
+
+  test('a call at the start of a block adds to the where', async () => {
+    const { b } = compile(HEADER + IN + `
+      behaviour opened(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {}
+      behaviour b(x: nat, y: nat, input: Input) ${W} { match input { .mouse { opened(x, y) } .key {} } }`)
+    await html(`<p data-x="0" data-y="0" data-state="init" data-is-mine="false"></p>`)
+    await assert.rejects(start(b, newRun(), { input: 'mouse' }), Skip)
+    await start(b, newRun(), { input: 'key' })
+  })
+})

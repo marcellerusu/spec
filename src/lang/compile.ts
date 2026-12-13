@@ -282,10 +282,9 @@ class Compiler {
 
   // where a declaration's parameters come from, and its scope once they have values
   candidates(d: BehaviourDecl) {
-    // the `some(...)` in `where` whose pattern reads every parameter lists the candidates
+    // each `some(...)` in `where`, and the parameters its pattern reads
     const asVars = new Map<string, Val>(d.params.map((p) => [p.name, { $var: p.name, ...this.kind(p) }]))
-    let source: (CondAst & { k: 'some' | 'none' }) | undefined
-    let node: PNode = { tags: [], attrs: [], texts: [], children: [] }
+    const somes: { cond: CondAst & { k: 'some' | 'none' }; node: PNode; read: Set<string> }[] = []
     for (const c of d.where) {
       if (c.k !== 'some') continue
       let n: PNode
@@ -295,25 +294,31 @@ class Compiler {
         if (e instanceof SpecError && e.message.startsWith('a value read from the page')) continue
         throw e
       }
-      const read = new Set(varsOf(n).map((v) => v.$var))
-      if (d.params.every((p) => read.has(p.name))) {
-        source = c
-        node = n
-        break
-      }
+      somes.push({ cond: c, node: n, read: new Set(varsOf(n).map((v) => v.$var)) })
     }
-    if (d.params.length && !source)
+    // an enum that none of them reads is an input: the runner tries each of its cases.
+    // (an invariant is about the page, so it has no inputs)
+    const inputs = d.k === 'invariant' ? [] : d.params.filter((p) => this.enums.has(p.type) && !somes.some((s) => s.read.has(p.name)))
+    const fromPage = d.params.filter((p) => !inputs.includes(p))
+    // the first one that reads every other parameter lists the candidates
+    const found = somes.find((s) => fromPage.every((p) => s.read.has(p.name)))
+    if (fromPage.length && !found)
       throw new SpecError(
-        `${d.k} \`${d.name}\` needs a \`where some(...)\` whose pattern takes every parameter (${d.params.map((p) => p.name).join(', ')}) straight into an attribute, so the runner can find values on the page`,
+        `${d.k} \`${d.name}\` needs a \`where some(...)\` whose pattern takes every parameter (${fromPage.map((p) => p.name).join(', ')}) straight into an attribute, so the runner can find values on the page`,
         d.line,
       )
 
     const scope = (c: Record<string, unknown>): Scope => new Map(d.params.map((p) => [p.name, this.fromPage(p, c[p.name])]))
-    return { source, node, scope }
+    const cases = inputs.reduce<Record<string, string>[]>(
+      (all, p) => all.flatMap((c) => this.enums.get(p.type)!.cases.map((name) => ({ ...c, [p.name]: name }))),
+      [{}],
+    )
+    const node: PNode = found?.node ?? { tags: [], attrs: [], texts: [], children: [] }
+    return { source: found?.cond, node, scope, cases }
   }
 
   behaviour(d: BehaviourDecl): Behaviour<any> {
-    const { source, node, scope } = this.candidates(d)
+    const { source, node, scope, cases } = this.candidates(d)
     return makeBehaviour(
       node,
       (c) => (source ? this.pattern(source.pattern, scope(c)) : node),
@@ -324,6 +329,7 @@ class Compiler {
           .map((w) => ({ kind: 'assume', cond: this.cond(w, s), where: this.where(w.line) }))
         return [...guard, ...this.block(d.body, s)]
       },
+      cases,
     )
   }
 
@@ -412,11 +418,31 @@ class Compiler {
         }
         return [{ kind: 'call', behaviour: b, c, where }]
       }
+      case 'match':
+        return this.match(st, s)
       case 'for':
         return this.forIn(st as Stmt & { k: 'for' }, s, where)
       case 'pick':
         throw new Error('unreachable: block() handles pick')
     }
+  }
+
+  // The value is known by the time a body is built, so only the block for its case
+  // becomes commands. The dry run builds all of them, to check them.
+  match(st: Stmt & { k: 'match' }, s: Scope): Command[] {
+    const v = this.expr({ k: 'name', name: st.name, line: st.line }, s)
+    if (!(v instanceof EnumVal)) throw new SpecError(`match needs an enum value, \`${st.name}\` is ${this.describe(v)}`, st.line)
+    const { cases } = this.enums.get(v.type)!
+    const seen = new Set<string>()
+    for (const arm of st.arms) {
+      if (!cases.includes(arm.name)) throw new SpecError(`\`${v.type}\` has no case \`${arm.name}\` (cases: ${cases.join(', ')})`, arm.line)
+      if (seen.has(arm.name)) throw new SpecError(`match has \`.${arm.name}\` twice`, arm.line)
+      seen.add(arm.name)
+    }
+    const missing = cases.filter((c) => !seen.has(c))
+    if (missing.length) throw new SpecError(`match needs a block for every case of \`${v.type}\`, missing ${missing.map((c) => `.${c}`).join(', ')}`, st.line)
+    if (this.dry) for (const arm of st.arms) this.block(arm.body, s)
+    return this.block(st.arms.find((arm) => arm.name === v.name)!.body, s)
   }
 
   // `d in all(p)`, after `for` or `pick`: the elements to read, and how to read them through `d`
