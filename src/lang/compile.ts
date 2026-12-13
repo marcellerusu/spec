@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
 import { display, varsOf, type Any, type Kind, type OneOf, type PNode, type Value, type Var, type Within } from '../pattern.ts'
-import { behaviour as makeBehaviour, type Behaviour, type Command, type Cond, type Where } from '../runtime.ts'
+import { behaviour as makeBehaviour, invariant as makeInvariant, type Behaviour, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
 import { SpecSyntaxError } from './lexer.ts'
 import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Param, type Stmt } from './parser.ts'
 
@@ -35,14 +35,18 @@ const isMatcher = (v: unknown): boolean => isObj(v) && ('$within' in v || '$oneO
 
 type EnumDecl = Decl & { k: 'enum' }
 type PatternDecl = Decl & { k: 'pattern' }
-type BehaviourDecl = Decl & { k: 'behaviour' }
+type BehaviourDecl = Decl & { k: 'behaviour' | 'invariant' }
 
-/** Compiles a `.spec` file into a module of behaviours, as the runner expects. */
-export function compileFile(file: string): Record<string, Behaviour<any>> {
+/** What a spec declares, by name: the runner runs the behaviours and checks the invariants as it goes. */
+// `any`, not `Behaviour | Invariant`: which one a name is depends on the spec's text
+export type Module = Record<string, any>
+
+/** Compiles a `.spec` file into a module, as the runner expects. */
+export function compileFile(file: string): Module {
   return compile(readFileSync(file, 'utf8'), relative(process.cwd(), file))
 }
 
-export function compile(src: string, file = '<spec>'): Record<string, Behaviour<any>> {
+export function compile(src: string, file = '<spec>'): Module {
   const lines = src.split('\n')
   try {
     return new Compiler(parse(src), file, lines).run()
@@ -61,6 +65,7 @@ class Compiler {
   patterns = new Map<string, PatternDecl>()
   decls = new Map<string, BehaviourDecl>()
   behaviours = new Map<string, Behaviour<any>>()
+  invariants = new Map<string, Invariant>()
   dry = false
 
   constructor(
@@ -71,7 +76,7 @@ class Compiler {
 
   where = (line: number): Where => ({ file: this.file, line, code: this.lines[line - 1]?.trim() ?? '' })
 
-  run(): Record<string, Behaviour<any>> {
+  run(): Module {
     for (const d of this.ast) {
       if (this.enums.has(d.name) || this.patterns.has(d.name) || this.decls.has(d.name))
         throw new SpecError(`\`${d.name}\` is already defined`, d.line)
@@ -89,11 +94,13 @@ class Compiler {
         this.kind(p)
       }
     }
-    for (const d of this.decls.values()) this.behaviours.set(d.name, this.behaviour(d))
+    for (const d of this.decls.values())
+      if (d.k === 'invariant') this.invariants.set(d.name, this.invariant(d))
+      else this.behaviours.set(d.name, this.behaviour(d))
     this.dry = true
-    for (const d of this.decls.values()) this.behaviours.get(d.name)!.build(this.standIns(d.params))
+    for (const d of this.decls.values()) (this.behaviours.get(d.name) ?? this.invariants.get(d.name))!.build(this.standIns(d.params))
     this.dry = false
-    return Object.fromEntries(this.behaviours)
+    return Object.fromEntries([...this.behaviours, ...this.invariants])
   }
 
   // ---- types ----------------------------------------------------------------
@@ -233,7 +240,7 @@ class Compiler {
 
   call(name: string, args: Arg[], vars: Map<string, Val>, line: number): PNode {
     const d = this.patterns.get(name)
-    if (!d) throw new SpecError(this.decls.has(name) ? `\`${name}\` is a behaviour, not a pattern` : `unknown pattern \`${name}\``, line)
+    if (!d) throw new SpecError(this.decls.has(name) ? `\`${name}\` is ${this.decls.get(name)!.k === 'invariant' ? 'an invariant' : 'a behaviour'}, not a pattern` : `unknown pattern \`${name}\``, line)
     const inner = new Map<string, Val>()
     for (const { p, a } of this.args(name, d.params, args, line)) {
       const v = this.expr(a.value, vars, p)
@@ -270,10 +277,11 @@ class Compiler {
 
   // ---- behaviours -----------------------------------------------------------
 
-  behaviour(d: BehaviourDecl): Behaviour<any> {
+  // where a declaration's parameters come from, and its scope once they have values
+  candidates(d: BehaviourDecl) {
     // the `some(...)` in `where` whose pattern reads every parameter lists the candidates
     const asVars = new Map<string, Val>(d.params.map((p) => [p.name, { $var: p.name, ...this.kind(p) }]))
-    let source: CondAst | undefined
+    let source: (CondAst & { k: 'some' | 'none' }) | undefined
     let node: PNode = { tags: [], attrs: [], children: [] }
     for (const c of d.where) {
       if (c.k !== 'some') continue
@@ -293,7 +301,7 @@ class Compiler {
     }
     if (d.params.length && !source)
       throw new SpecError(
-        `behaviour \`${d.name}\` needs a \`where some(...)\` whose pattern takes every parameter (${d.params.map((p) => p.name).join(', ')}) straight into an attribute, so the runner can find values on the page`,
+        `${d.k} \`${d.name}\` needs a \`where some(...)\` whose pattern takes every parameter (${d.params.map((p) => p.name).join(', ')}) straight into an attribute, so the runner can find values on the page`,
         d.line,
       )
 
@@ -301,6 +309,11 @@ class Compiler {
       vars: new Map(d.params.map((p) => [p.name, this.fromPage(p, c[p.name])])),
       epoch: { n: 0 },
     })
+    return { source, node, scope }
+  }
+
+  behaviour(d: BehaviourDecl): Behaviour<any> {
+    const { source, node, scope } = this.candidates(d)
     return makeBehaviour(
       node,
       (c) => (source ? this.pattern(source.pattern, scope(c).vars) : node),
@@ -314,8 +327,29 @@ class Compiler {
     )
   }
 
+  invariant(d: BehaviourDecl): Invariant {
+    this.onlyChecks(d.body)
+    const { source, node, scope } = this.candidates(d)
+    return makeInvariant(node, (c) => {
+      const s = scope(c)
+      return { guard: d.where.filter((w) => w !== source).map((w) => this.cond(w, s.vars)), body: this.block(d.body, s) }
+    })
+  }
+
+  // an invariant only looks at the page, and all of it is checked together
+  onlyChecks(stmts: Stmt[]) {
+    for (const st of stmts)
+      if (st.k === 'if') this.onlyChecks(st.body)
+      else if (st.k !== 'assert') throw new SpecError(`an invariant can only contain \`assert\` and \`if\``, st.line)
+  }
+
   cond(c: CondAst, vars: Map<string, Val>): Cond {
-    return { kind: c.k, node: this.pattern(c.pattern, vars) }
+    if (c.k !== 'count') return { kind: c.k, node: this.pattern(c.pattern, vars) }
+    const l = this.pattern(c.l, vars)
+    if (c.r.k === 'len') return { kind: 'count', l, r: this.pattern(c.r.pattern, vars) }
+    const r = this.expr(c.r.e, vars)
+    if (typeof r !== 'number') throw new SpecError(`len(...) can only be compared to a number or another len(...), got ${this.describe(r)}`, c.line)
+    return { kind: 'count', l, r }
   }
 
   // `when`s nested inside each other, one per condition
@@ -324,7 +358,10 @@ class Compiler {
   }
 
   block(stmts: Stmt[], s: Scope): Command[] {
-    return stmts.flatMap((st) => this.stmt(st, s))
+    // the names a `pick` makes are for the rest of its block, so the rest is its body
+    const i = stmts.findIndex((st) => st.k === 'pick')
+    const before = stmts.slice(0, i < 0 ? undefined : i).flatMap((st) => this.stmt(st, s))
+    return i < 0 ? before : [...before, ...this.pick(stmts[i] as Stmt & { k: 'pick' }, stmts.slice(i + 1), s)]
   }
 
   define(s: Scope, name: string, v: Val, line: number) {
@@ -349,6 +386,7 @@ class Compiler {
         return []
       case 'call': {
         const d = this.decls.get(st.name)
+        if (d?.k === 'invariant') throw new SpecError(`\`${st.name}\` is an invariant: it's checked after every action, not called`, st.line)
         const b = this.behaviours.get(st.name)
         if (!d || !b) throw new SpecError(this.patterns.has(st.name) ? `\`${st.name}\` is a pattern: use it in click, some(...) or none(...)` : `unknown behaviour \`${st.name}\``, st.line)
         const c: Record<string, unknown> = {}
@@ -363,10 +401,18 @@ class Compiler {
       }
       case 'for':
         return this.forIn(st as Stmt & { k: 'for' }, s, where)
+      case 'pick':
+        throw new Error('unreachable: block() handles pick')
     }
   }
 
-  forIn(st: Stmt & { k: 'for' }, s: Scope, where: Where): Command[] {
+  // whether running the statements can change the page
+  touches(stmts: Stmt[]): boolean {
+    return stmts.some((x) => x.k === 'press' || x.k === 'call' || ((x.k === 'if' || x.k === 'for') && this.touches(x.body)))
+  }
+
+  // `d in list`, after `for` or `pick`: the elements to read, and how to read them through `d`
+  readFrom(st: Stmt & { k: 'for' | 'pick' }, s: Scope, where: Where) {
     let list: PNode
     if (st.list.k === 'all') list = this.pattern(st.list.pattern, s.vars)
     else {
@@ -379,14 +425,14 @@ class Compiler {
 
     // the pattern after `for`: only new names and _
     const r = st.read
-    if (r.k !== 'call') throw new SpecError(`expected a pattern call after \`for\`, e.g. for cell(x: x1, y: y1, _, _) in ...`, r.line)
+    if (r.k !== 'call') throw new SpecError(`expected a pattern call after \`${st.k}\`, e.g. ${st.k} cell(x: x1, y: y1, _, _) in ...`, r.line)
     const d = this.patterns.get(r.name)
     if (!d) throw new SpecError(`unknown pattern \`${r.name}\``, r.line)
     const binders: Param[] = []
     const args = this.args(r.name, d.params, r.args, r.line).map(({ p, a }) => {
       if (a.value.k === 'any') return a
       if (a.value.k !== 'name')
-        throw new SpecError(`after \`for\`, each argument is a new name or _ (filter in all(...) instead)`, a.line)
+        throw new SpecError(`after \`${st.k}\`, each argument is a new name or _ (filter in all(...) instead)`, a.line)
       const name = a.value.name
       if (s.vars.has(name) || binders.some((b) => b.name === name))
         throw new SpecError(`\`${name}\` is already defined: reusing a name isn't allowed, pick a new one`, a.line)
@@ -404,19 +450,40 @@ class Compiler {
     }
 
     const node: PNode = { tags: [...list.tags, ...read.tags], attrs: [...list.attrs, ...read.attrs], children: [...list.children, ...read.children] }
-    const touches = (stmts: Stmt[]): boolean =>
-      stmts.some((x) => x.k === 'press' || x.k === 'call' || ((x.k === 'if' || x.k === 'for') && touches(x.body)))
+    const fits: Command = { kind: 'assert', cond: { kind: 'fits', node: list, read }, message: `an element in the list doesn't fit ${display(read)}`, where }
+    // a copy of the scope with the new names filled in
+    const outer = new Map(s.vars)
+    const bind = (b: Record<string, unknown>) => {
+      const vars = new Map(outer)
+      for (const p of binders) vars.set(p.name, this.fromPage(p, b[p.name]))
+      return vars
+    }
+    return { node, fits, bind, standIns: this.standIns(binders), label: where.code.replace(/\s*\{$/, '') }
+  }
+
+  forIn(st: Stmt & { k: 'for' }, s: Scope, where: Where): Command[] {
+    const { node, fits, bind, standIns, label } = this.readFrom(st, s, where)
+    // an action in the body also comes before the next time round
+    if (this.touches(st.body)) s.epoch.n++
+    const epoch = s.epoch.n
     const body = (b: Record<string, unknown>): Command[] => {
-      const inner: Scope = { vars: new Map(s.vars), epoch: { n: s.epoch.n + (touches(st.body) ? 1 : 0) } }
-      for (const p of binders) inner.vars.set(p.name, this.fromPage(p, b[p.name]))
+      const inner: Scope = { vars: bind(b), epoch: { n: epoch } }
       return this.guarded(st.where, inner.vars, this.block(st.body, inner))
     }
-    if (this.dry) body(this.standIns(binders))
-    if (touches(st.body)) s.epoch.n++
+    if (this.dry) body(standIns)
+    return [fits, { kind: 'forAll', node, body, where, label }]
+  }
 
-    return [
-      { kind: 'assert', cond: { kind: 'fits', node: list, read }, message: `an element in the list doesn't fit ${display(read)}`, where },
-      { kind: 'forAll', node, body, where, label: where.code.replace(/\s*\{$/, '') },
-    ]
+  pick(st: Stmt & { k: 'pick' }, rest: Stmt[], s: Scope): Command[] {
+    const { node, fits, bind, standIns, label } = this.readFrom(st, s, this.where(st.line))
+    const epoch = s.epoch.n
+    const guard = (b: Record<string, unknown>) => {
+      const vars = bind(b)
+      return st.where.map((c) => this.cond(c, vars))
+    }
+    const body = (b: Record<string, unknown>) => this.block(rest, { vars: bind(b), epoch: { n: epoch } })
+    if (this.dry) guard(standIns), body(standIns)
+    if (this.touches(rest)) s.epoch.n++
+    return [fits, { kind: 'pick', node, guard, body, where: this.where(st.line), label }]
   }
 }

@@ -40,6 +40,18 @@ export class Failure extends Error {
   }
 }
 
+/** Invariants that don't hold: the run stops, and they're what failed, not the behaviour that was running. */
+export class Violation extends Error {
+  constructor(readonly broken: { invariant: Invariant; failure: Failure }[]) {
+    super('an invariant failed')
+  }
+}
+
+function addTrail(e: unknown, step: Failure['trail'][number]) {
+  if (e instanceof Failure) e.trail.unshift(step)
+  if (e instanceof Violation) for (const { failure } of e.broken) failure.trail.unshift(step)
+}
+
 const LIB = fileURLToPath(new URL('.', import.meta.url))
 const sources = new Map<string, string[]>()
 
@@ -60,15 +72,21 @@ function caller(): Where | undefined {
 // ---- conditions (data) ------------------------------------------------------
 
 /** A yes/no question about the page. Evaluated by the interpreter when it's reached. */
-export type Cond = { kind: 'some' | 'none'; node: PNode } | { kind: 'fits'; node: PNode; read: PNode }
+export type Cond =
+  | { kind: 'some' | 'none'; node: PNode }
+  | { kind: 'fits'; node: PNode; read: PNode }
+  | { kind: 'count'; l: PNode | number; r: PNode | number } // l == r, a pattern being how many elements match it
 
 /** Some element matches `p`. */
 export const some = (p: Base<any>): Cond => ({ kind: 'some', node: p.node })
 /** No element matches `p`. */
 export const none = (p: Base<any>): Cond => ({ kind: 'none', node: p.node })
 
+const showCount = (n: PNode | number) => (typeof n === 'number' ? String(n) : `len(${display(n)})`)
 const showCond = (c: Cond) =>
-  c.kind === 'fits' ? `every ${display(c.node)} fits ${display(c.read)}` : `${c.kind}(${display(c.node)})`
+  c.kind === 'fits' ? `every ${display(c.node)} fits ${display(c.read)}`
+  : c.kind === 'count' ? `${showCount(c.l)} == ${showCount(c.r)}`
+  : `${c.kind}(${display(c.node)})`
 
 // ---- commands (data) --------------------------------------------------------
 
@@ -77,6 +95,7 @@ export type Command =
   | { kind: 'assert'; cond: Cond; message: string; where?: Where }
   | { kind: 'press'; name: 'click' | 'rightClick'; node: PNode; wait?: number; where?: Where }
   | { kind: 'forAll'; node: PNode; body: (b: any) => Commands; where?: Where; label?: string }
+  | { kind: 'pick'; node: PNode; guard: (b: any) => Cond[]; body: (b: any) => Commands; where?: Where; label: string }
   | { kind: 'when'; cond: Cond; body: Command[] }
   | { kind: 'call'; behaviour: Behaviour<any>; c?: unknown; where?: Where }
 
@@ -150,17 +169,91 @@ export function behaviour<V>(node: PNode, apply: (c: V) => PNode, body: (c: V) =
 const misplaced = (cmd: Command & { kind: 'assume' }) =>
   new Failure(`assume is only allowed at the start of a behaviour, before any other command`, cmd.where)
 
+// ---- invariants -------------------------------------------------------------
+
+const INVARIANT = Symbol.for('spec.invariant')
+
+/**
+ * Something that's true of the page whenever it's settled: on load and after every action.
+ * Unlike a behaviour, it's checked for every match of `node` that passes `guard`, not one picked at random.
+ */
+export type Invariant = {
+  [INVARIANT]: true
+  specName: string
+  node: PNode
+  /** `body` may only contain commands that read the page */
+  build(c: any): { guard: Cond[]; body: Command[] }
+}
+
+export const isInvariant = (x: unknown): x is Invariant => typeof x === 'object' && x !== null && INVARIANT in x
+
+export const invariant = (node: PNode, build: Invariant['build']): Invariant => ({ [INVARIANT]: true, specName: '(anonymous)', node, build })
+
+// checks every invariant of the current run against the page as it is now
+async function checkInvariants(when: string): Promise<void> {
+  const { invariants, checks } = current()
+  if (!invariants.length) return
+  const bindings = await findEach(invariants.map((inv) => inv.node))
+  const built = invariants.map((inv, n) => bindings[n].map((c) => ({ c, ...inv.build(c) })))
+  const ok = await holds(built.flat().flatMap(({ guard, body }) => [...guard, ...condsOf(body)]))
+  const broken: Violation['broken'] = []
+  let k = 0
+  invariants.forEach((inv, n) => {
+    let applied = false
+    let failure: Failure | undefined
+    for (const { c, guard, body } of built[n]) {
+      const applies = ok.slice(k, (k += guard.length)).every(Boolean)
+      const results = ok.slice(k, (k += condsOf(body).length))
+      if (!applies || failure) continue
+      applied = true
+      try {
+        replay(body, results)
+      } catch (e) {
+        if (!(e instanceof Failure)) throw e
+        failure = new Failure(`${e.message} ${when}`, e.where)
+        failure.trail.push({ name: inv.specName, c })
+      }
+    }
+    if (failure) broken.push({ invariant: inv, failure })
+    else checks.push({ invariant: inv, applied })
+  })
+  if (broken.length) throw new Violation(broken)
+}
+
 // ---- interpreter ------------------------------------------------------------
 
+/** What has happened so far in one run. */
+export type Run = {
+  /** an action was performed, so the page is no longer as it loaded */
+  acted: boolean
+  /** the behaviours being run, outermost first */
+  stack: string[]
+  /** calls from one behaviour to another that ran to an end (skipped ones aren't listed) */
+  calls: { caller: string; name: string; ok: boolean }[]
+  /** checked on load and after every action */
+  invariants: Invariant[]
+  /** each time an invariant held; `applied` is false when nothing on the page matched it */
+  checks: { invariant: Invariant; applied: boolean }[]
+}
+export const newRun = (invariants: Invariant[] = []): Run => ({ acted: false, stack: [], calls: [], invariants, checks: [] })
+const runs = new AsyncLocalStorage<Run>()
+const current = () => runs.getStore()!
+
 /** Runs a behaviour as the runner does: picks values from the page, then runs it. */
-export const start = (b: Behaviour<any>) => enter(b, undefined, false)
+export const start = (b: Behaviour<any>, run = newRun()) => runs.run(run, async () => {
+  await checkInvariants('on page load')
+  await enter(b, undefined, false)
+})
 
 /** Runs commands directly (no behaviour around them). */
-export const perform = (...cmds: Commands[]) => execAll(flat(cmds), false)
+export const perform = (...cmds: Commands[]) => runs.run(newRun(), () => execAll(flat(cmds), false))
 
 export async function findAll<V>(p: Base<V>): Promise<V[]> {
   return page().evaluate(`(${ENGINE}).findAll(${JSON.stringify(p.node)})`)
 }
+
+// `findAll` for several patterns, in one round trip
+const findEach = (nodes: PNode[]): Promise<unknown[][]> => page().evaluate(`${JSON.stringify(nodes)}.map((${ENGINE}).findAll)`)
 
 export async function find(p: Base<any>): Promise<boolean> {
   return (await holds([some(p)]))[0]
@@ -216,13 +309,25 @@ async function enter(b: Behaviour<any>, c: unknown, checked: boolean, where?: Wh
   else if (!checked) {
     const guard = guardOf(b, c, true, where)
     const bad = (await holds(guard.map((g) => g.cond))).indexOf(false)
-    if (bad >= 0) throw new Skip(`assume failed in ${b.specName}: ${describe(guard[bad])}`)
+    if (bad >= 0) {
+      const why = `assume failed in ${b.specName}: ${describe(guard[bad])}`
+      // before any action it's only a bad pick; after one, the page isn't in the state the spec led it to
+      throw current().acted ? new Failure(why, where) : new Skip(why)
+    }
   }
+  const { stack, calls } = current()
+  const caller = stack.at(-1)
+  const done = (ok: boolean) => caller !== undefined && calls.push({ caller, name: b.specName, ok })
+  stack.push(b.specName)
   try {
     await execAll(b.build(c), true)
+    done(true)
   } catch (e) {
-    if (e instanceof Failure) e.trail.unshift({ name: b.specName, c })
+    addTrail(e, { name: b.specName, c })
+    if (!(e instanceof Skip || e instanceof Violation)) done(false)
     throw e
+  } finally {
+    stack.pop()
   }
 }
 
@@ -287,7 +392,7 @@ async function exec(cmd: Command): Promise<void> {
         try {
           return f()
         } catch (e) {
-          if (e instanceof Failure) e.trail.unshift({ name: cmd.label ?? `forAll ${display(cmd.node)}`, c: b })
+          addTrail(e, { name: cmd.label ?? `forAll ${display(cmd.node)}`, c: b })
           throw e
         }
       }
@@ -298,6 +403,22 @@ async function exec(cmd: Command): Promise<void> {
         return
       }
       for (const [n, body] of bodies.entries()) await inside(bindings[n], () => execAll(body, false))
+      return
+    }
+    case 'pick': {
+      const bindings = await findAll<unknown>({ node: cmd.node } as Base<unknown>)
+      const guards = bindings.map((b) => cmd.guard(b))
+      const ok = await holds(guards.flat())
+      let k = 0
+      const enabled = bindings.filter((_, n) => ok.slice(k, (k += guards[n].length)).every(Boolean))
+      if (!enabled.length) throw new Skip(`nothing to pick: ${cmd.where ? `${cmd.where.file}:${cmd.where.line}: ` : ''}${cmd.label}`)
+      const b = enabled[Math.floor(Math.random() * enabled.length)]
+      try {
+        await execAll(flat(cmd.body(b)), false)
+      } catch (e) {
+        addTrail(e, { name: cmd.label, c: b })
+        throw e
+      }
       return
     }
     case 'when': {
@@ -314,9 +435,12 @@ async function pressNow({ name, node, wait, where }: Command & { kind: 'press' }
   const target = page().locator(`spec=${encodeURIComponent(JSON.stringify(node))}`)
   const n = await target.count()
   if (n !== 1) throw new Failure(`${name}: expected exactly 1 element matching ${display(node)}, found ${n}`, where)
+  current().acted = true
   // armed before the action, so the work it starts (timers, requests) is seen
   await page().evaluate(`(${SETTLE}).arm()`)
   await target.click({ button: name === 'click' ? 'left' : 'right', timeout: TIMEOUT_MS })
   const why = await page().evaluate(`(${SETTLE}).wait(${wait ?? QUIET_MS}, ${TIMEOUT_MS})`)
   if (why) throw new Failure(`page didn't settle within ${TIMEOUT_MS}ms after the action: ${why}`, where)
+  const at = where ? ` (${where.file}:${where.line}: ${where.code})` : ''
+  await checkInvariants(`after ${name} in ${current().stack.at(-1) ?? 'the run'}${at}`)
 }

@@ -32,7 +32,13 @@ export type Jsx = Pos & {
 
 export type Param = Pos & { name: string; type: string }
 
-export type Cond = Pos & { k: 'some' | 'none'; pattern: Expr }
+export type Cond = Pos &
+  (
+    | { k: 'some' | 'none'; pattern: Expr }
+    | { k: 'count'; l: Expr; r: { k: 'len'; pattern: Expr } | { k: 'num'; e: Expr } } // len(l) == r
+  )
+
+export type List = { k: 'name'; name: string } | { k: 'all'; pattern: Expr }
 
 export type Stmt = Pos &
   (
@@ -40,7 +46,8 @@ export type Stmt = Pos &
     | { k: 'assert'; conds: Cond[] }
     | { k: 'if'; conds: Cond[]; body: Stmt[] }
     | { k: 'let'; name: string; pattern: Expr } // name := all(pattern)
-    | { k: 'for'; read: Expr; list: { k: 'name'; name: string } | { k: 'all'; pattern: Expr }; where: Cond[]; body: Stmt[] }
+    | { k: 'for'; read: Expr; list: List; where: Cond[]; body: Stmt[] }
+    | { k: 'pick'; read: Expr; list: List; where: Cond[] }
     | { k: 'call'; name: string; args: Arg[] }
   )
 
@@ -48,7 +55,7 @@ export type Decl = Pos &
   (
     | { k: 'enum'; name: string; cases: string[] }
     | { k: 'pattern'; name: string; params: Param[]; body: Expr }
-    | { k: 'behaviour'; name: string; params: Param[]; where: Cond[]; body: Stmt[] }
+    | { k: 'behaviour' | 'invariant'; name: string; params: Param[]; where: Cond[]; body: Stmt[] }
   )
 
 export function parse(src: string): Decl[] {
@@ -99,14 +106,15 @@ export function parse(src: string): Decl[] {
       eat('is')
       return { k: 'pattern', name, params: ps, body: patternOnly(expr), line }
     }
-    if (maybe('behaviour')) {
-      const name = ident('a behaviour name')
+    if (is('behaviour') || is('invariant')) {
+      const k = toks[i++].v as 'behaviour' | 'invariant'
+      const name = ident(k === 'behaviour' ? 'a behaviour name' : 'an invariant name')
       eat('(')
       const ps = list(')', param)
       const where = maybe('where') ? conds() : []
-      return { k: 'behaviour', name, params: ps, where, body: block(), line }
+      return { k, name, params: ps, where, body: block(), line }
     }
-    return err(`expected enum, pattern or behaviour, found ${show(t)}`)
+    return err(`expected enum, pattern, behaviour or invariant, found ${show(t)}`)
   }
 
   function param(): Param {
@@ -124,12 +132,26 @@ export function parse(src: string): Decl[] {
 
   function cond(): Cond {
     const t = peek()
-    if (!is('some') && !is('none')) err(`expected some(...) or none(...), found ${show(t)}`)
+    const l = len()
+    if (l) {
+      eat('==')
+      const r = len()
+      return { k: 'count', l, r: r ? { k: 'len', pattern: r } : { k: 'num', e: sum() }, line: t.line }
+    }
+    if (!is('some') && !is('none')) err(`expected some(...), none(...) or len(...) == ..., found ${show(t)}`)
     i++
     eat('(')
     const pattern = expr()
     eat(')')
     return { k: t.v as 'some' | 'none', pattern, line: t.line }
+  }
+
+  function len(): Expr | undefined {
+    if (!(is('len') && is('(', 1))) return
+    i += 2
+    const pattern = patternOnly(expr)
+    eat(')')
+    return pattern
   }
 
   function block(): Stmt[] {
@@ -154,11 +176,13 @@ export function parse(src: string): Decl[] {
       return { k: 'if', conds: c, body: block(), line }
     }
     if (maybe('for')) {
-      const read = expr()
-      eat('in')
-      const list = all() ?? { k: 'name' as const, name: ident('a list name or all(...)') }
-      const where = maybe('where') ? conds() : []
-      return { k: 'for', read, list, where, body: block(), line }
+      const from = readFrom()
+      return { k: 'for', ...from, body: block(), line }
+    }
+    // `pick(...)` is still a call to a behaviour named pick
+    if (is('pick') && !is('(', 1)) {
+      i++
+      return { k: 'pick', ...readFrom(), line }
     }
     if (t.t === 'ident' && is(':=', 1)) {
       i += 2
@@ -171,6 +195,14 @@ export function parse(src: string): Decl[] {
       return { k: 'call', name: t.v as string, args: list(')', arg), line }
     }
     return err(`expected a statement, found ${show(t)}`)
+  }
+
+  // `d in list where cond`, after `for` or `pick`
+  function readFrom(): { read: Expr; list: List; where: Cond[] } {
+    const read = expr()
+    eat('in')
+    const list = all() ?? { k: 'name' as const, name: ident('a list name or all(...)') }
+    return { read, list, where: maybe('where') ? conds() : [] }
   }
 
   function all(): { k: 'all'; pattern: Expr } | undefined {

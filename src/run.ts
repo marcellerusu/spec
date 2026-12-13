@@ -1,6 +1,6 @@
 import { availableParallelism } from 'node:os'
 import { chromium, selectors, type Page } from 'playwright'
-import { ENGINE, Failure, Skip, isBehaviour, start, withPage, type Behaviour, type Where } from './runtime.ts'
+import { ENGINE, Failure, Skip, Violation, isBehaviour, isInvariant, newRun, start, withPage, type Behaviour, type Invariant, type Run, type Where } from './runtime.ts'
 
 export type FailureReport = {
   message: string
@@ -10,20 +10,27 @@ export type FailureReport = {
   count: number
 }
 
+/** For an invariant, what's counted is checks, not runs: `skipped` ones had nothing on the page to check. */
 export type Result = {
+  kind: 'behaviour' | 'invariant'
   name: string
   passed: number
   skipped: number
   failed: number
+  /** runs of a behaviour cut short because an invariant failed (reported under the invariant) */
+  stopped: number
   failures: FailureReport[]
   /** why runs were skipped, with how many runs each */
   skips: { reason: string; count: number }[]
+  /** calls made to it by other behaviours, whatever the outcome of the run they were part of */
+  calledBy: { name: string; passed: number; failed: number }[]
 }
 
 let registered = false
 
 /**
  * Runs every behaviour in `module` against the app at `url`, reloading the page for each run.
+ * Invariants in `module` are checked during all of them, on load and after every action.
  * Runs are independent, so up to `concurrency` of them go at once, each on its own page.
  */
 export async function run(
@@ -37,7 +44,13 @@ export async function run(
   const behaviours = Object.entries(module).filter((e): e is [string, Behaviour<unknown>] => isBehaviour(e[1]))
   for (const [name, b] of behaviours) b.specName = name
 
-  const results: Result[] = behaviours.map(([name]) => ({ name, passed: 0, skipped: 0, failed: 0, failures: [], skips: [] }))
+  const invariants = Object.entries(module).filter((e): e is [string, Invariant] => isInvariant(e[1]))
+  for (const [name, inv] of invariants) inv.specName = name
+
+  const empty = (kind: Result['kind'], name: string): Result =>
+    ({ kind, name, passed: 0, skipped: 0, failed: 0, stopped: 0, failures: [], skips: [], calledBy: [] })
+  const results = behaviours.map(([name]) => empty('behaviour', name))
+  const held = new Map(invariants.map(([name, inv]) => [inv, empty('invariant', name)]))
   const jobs = behaviours.flatMap((_, b) => Array.from({ length: runs }, () => b))
 
   const browser = await chromium.launch()
@@ -49,18 +62,25 @@ export async function run(
       for (let b = jobs.shift(); b !== undefined; b = jobs.shift()) {
         pageErrors = []
         await page.goto(url)
-        record(results[b], await outcome(page, behaviours[b][1]), pageErrors)
+        const run = newRun([...held.keys()])
+        const e = await outcome(page, behaviours[b][1], run)
+        for (const { invariant, applied } of run.checks) held.get(invariant)![applied ? 'passed' : 'skipped']++
+        if (e instanceof Violation) {
+          results[b].stopped++
+          for (const { invariant, failure } of e.broken) record(held.get(invariant)!, failure, pageErrors)
+        } else record(results[b], e, pageErrors)
+        recordCalls(results, run)
       }
     }
     await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, jobs.length)) }, worker))
   } finally {
     await browser.close()
   }
-  return results
+  return [...results, ...held.values()]
 }
 
-const outcome = (page: Page, behaviour: Behaviour<unknown>): Promise<unknown> =>
-  withPage(page, () => start(behaviour)).then(
+const outcome = (page: Page, behaviour: Behaviour<unknown>, run: Run): Promise<unknown> =>
+  withPage(page, () => start(behaviour, run)).then(
     () => undefined,
     (e) => e,
   )
@@ -84,12 +104,32 @@ function record(result: Result, e: unknown, pageErrors: string[]) {
   else result.failures.push({ message: f.message, where: f.where, trail: f.trail, pageErrors, count: 1 })
 }
 
+function recordCalls(results: Result[], run: Run) {
+  for (const { caller, name, ok } of run.calls) {
+    const result = results.find((r) => r.name === name)
+    if (!result) continue // not exported, so it has no line in the report
+    let by = result.calledBy.find((c) => c.name === caller)
+    if (!by) result.calledBy.push((by = { name: caller, passed: 0, failed: 0 }))
+    if (ok) by.passed++
+    else by.failed++
+  }
+}
+
 export function report(results: Result[]): string {
   const out: string[] = []
   for (const r of results) {
-    const mark = r.failed ? '✗' : r.passed ? '✓' : '?'
-    out.push(`${mark} ${r.name}: ${r.passed} passed, ${r.skipped} skipped, ${r.failed} failed`)
-    if (!r.failed && !r.passed) out.push(`    every run was skipped, so nothing was checked`)
+    const passed = r.passed + r.calledBy.reduce((n, c) => n + c.passed, 0)
+    const failed = r.failed + r.calledBy.reduce((n, c) => n + c.failed, 0)
+    const mark = failed ? '✗' : passed ? '✓' : '?'
+    if (r.kind === 'invariant') {
+      out.push(`${mark} ${r.name} (invariant): ${r.passed} checks passed, ${r.failed} failed`)
+      if (r.skipped) out.push(`    nothing on the page to check it on: ${r.skipped} checks`)
+      else if (!failed && !passed) out.push(`    never checked: no behaviour ran`)
+    } else {
+      out.push(`${mark} ${r.name}: ${r.passed} passed, ${r.skipped} skipped, ${r.failed} failed${r.stopped ? `, ${r.stopped} stopped by a failed invariant` : ''}`)
+    }
+    for (const c of r.calledBy) out.push(`    called by ${c.name}: ${c.passed} passed, ${c.failed} failed`)
+    if (r.kind === 'behaviour' && !failed && !passed) out.push(`    every run was ${r.stopped ? 'stopped or ' : ''}skipped, so nothing was checked`)
     for (const s of r.skips) out.push(`    skipped: ${s.reason}${s.count > 1 ? ` (${s.count} runs)` : ''}`)
     for (const f of r.failures) {
       out.push(`    ${f.message}${f.count > 1 ? ` (${f.count} runs)` : ''}`)

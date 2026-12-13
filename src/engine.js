@@ -27,9 +27,9 @@
     return sel
   }
 
-  // every set of variable values under which `el` matches `node`, extending `b`
+  // every set of variable values under which `el` matches `node`, extending `b`.
+  // `el` already matches `selector(node)`: rebuilding and retesting it for every element is slow
   const match = (el, node, b) => {
-    if (!el.matches(selector(node))) return []
     b = { ...b }
     for (const [name, value] of node.attrs) {
       if (typeof value === 'string') continue
@@ -72,13 +72,17 @@
       for (const { b } of matches(document, node)) seen.set(key(b), b)
       return [...seen.values()]
     },
-    // [{kind: 'some' | 'none', node} | {kind: 'fits', node, read}] -> [boolean]
+    // [{kind: 'some' | 'none', node} | {kind: 'fits', node, read} | {kind: 'count', l, r}] -> [boolean]
     // fits: every element matching `node` also matches `read` (read through another pattern)
-    check: (conds) =>
-      conds.map((c) =>
-        c.kind === 'fits'
-          ? [...new Set(matches(document, c.node).map((m) => m.el))].every((el) => match(el, c.read, {}).length > 0)
-          : matches(document, c.node).length > 0 === (c.kind === 'some'),
-      ),
+    // count: both sides are the same number, where a pattern stands for how many elements match it
+    check: (conds) => {
+      const elements = (node) => [...new Set(matches(document, node).map((m) => m.el))]
+      const count = (side) => (typeof side === 'number' ? side : elements(side).length)
+      return conds.map((c) =>
+        c.kind === 'fits' ? elements(c.node).every((el) => el.matches(selector(c.read)) && match(el, c.read, {}).length > 0)
+        : c.kind === 'count' ? count(c.l) === count(c.r)
+        : matches(document, c.node).length > 0 === (c.kind === 'some'),
+      )
+    },
   }
 })()

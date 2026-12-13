@@ -254,3 +254,80 @@ describe('behaviours', () => {
     await assert.rejects(start(a), Skip)
   })
 })
+
+describe('len', () => {
+  test('counts the elements that match', async () => {
+    await html(cellHtml(0, 0, 'init', 'false') + cellHtml(1, 0, 'init', 'true') + cellHtml(2, 0, 'open', 'false'))
+    assert.equal(await check(`assert len(cell(_, _, state: .init, _)) == 2`), true)
+    assert.equal(await check(`assert len(cell(_, _, state: .init, _)) == 1 + 2`), false)
+    assert.equal(await check(`assert len(cell(_, _, state: .flagged, _)) == 0`), true)
+    assert.equal(await check(`assert len(cell(_, _, state: .open, _)) == len(cell(_, _, _, mine: true))`), true)
+    assert.equal(await check(`assert len(cell(_, _, state: .init, _)) == len(cell(_, _, _, mine: true))`), false)
+  })
+
+  test('filters candidates in where', async () => {
+    await html(cellHtml(0, 0, 'init', 'true') + cellHtml(1, 0, 'init', 'false') + cellHtml(5, 5, 'init', 'false'))
+    const { b } = compile(
+      HEADER +
+        `behaviour b(x: nat, y: nat)
+          where some(cell(x, y, _, _)) and len(around(x, y, _, _)) == 1
+        { assert some(cell(x: 5, y, _, _)) and some(cell(x, y: 5, _, _)) }`,
+    )
+    for (let i = 0; i < 10; i++) await start(b)
+  })
+
+  test('mistakes', () => {
+    fails(`behaviour b() where len(cell(_, _, _, _)) {}`, /expected "=="/)
+    fails(`behaviour b() where len(3) == 3 {}`, /expected a pattern/)
+    fails(`behaviour b() where len(cell(_, _, _, _)) == true {}`, /can only be compared to a number/)
+  })
+})
+
+describe('pick', () => {
+  const OPEN_ON_CLICK = () => window.addEventListener('click', (e) => ((e.target as HTMLElement).dataset.state = 'open'))
+
+  test('reads the page when reached, filters with where, and names one match for the rest of the block', async () => {
+    const { b } = compile(
+      HEADER +
+        `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init, mine: false)) {
+          click cell(x, y, _, _)
+          pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
+            where none(around(x: i, y: j, _, mine: true))
+          assert some(cell(x: i, y: j, _, _) & cell(x: 5, y: 5, _, _))
+          click cell(x: i, y: j, _, _)
+          assert some(cell(x: i, y: j, state: .open, _))
+        }`,
+    )
+    for (let n = 0; n < 5; n++) {
+      // (5, 5) is only open after the click; (0, 0) is open all along but next to a mine
+      await html(cellHtml(0, 0, 'open', 'false') + cellHtml(1, 0, 'init', 'true') + cellHtml(5, 5, 'init', 'false'))
+      await page.evaluate(OPEN_ON_CLICK)
+      await start(b)
+    }
+  })
+
+  test('skipped when there is nothing to pick', async () => {
+    await html(cellHtml(0, 0, 'init', 'false'))
+    const { b } = compile(HEADER + `behaviour b() { pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _)) }`)
+    await assert.rejects(start(b), (e) => e instanceof Skip && /nothing to pick/.test(e.message))
+  })
+
+  test('a failure later in the block shows what was picked', async () => {
+    await html(cellHtml(3, 4, 'open', 'false'))
+    const { b } = compile(
+      HEADER + `behaviour b() { pick cell(x: i, y: j, _, _) in all(cell(_, _, _, _)) assert none(cell(x: i, y: j, _, _)) }`,
+    )
+    await assert.rejects(start(b), (e) => e instanceof Failure && JSON.stringify(e.trail[1].c) === '{"i":3,"j":4}')
+  })
+
+  test('mistakes after it are compile errors', () => {
+    const pick = `pick cell(x: i, y: j, _, _) in all(cell(_, _, _, _))`
+    fails(`behaviour b() { ${pick} click cell(x: z, y: j, _, _) }`, /unknown name `z`/)
+    fails(`behaviour b() { ${pick} ${pick} }`, /`i` is already defined/)
+    fails(`behaviour b() { ${pick} where some(cell(x: z, y: j, _, _)) }`, /unknown name `z`/)
+    fails(
+      `behaviour b() { l := all(cell(_, _, _, _)) ${pick} click cell(x: i, y: j, _, _) for cell(x: a, y: b, _, _) in l {} }`,
+      /`l` was read before an action/,
+    )
+  })
+})

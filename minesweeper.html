@@ -1,102 +1,163 @@
-<!doctype html>
-<!-- Implements minesweeper.spec. All game state lives in the cells' data-* attributes. -->
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <title>Minesweeper</title>
-    <style>
-      body { font: 14px system-ui, sans-serif; margin: 24px; }
-      header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-      #board { display: grid; gap: 2px; width: max-content; user-select: none; }
-      #board button { width: 30px; height: 30px; padding: 0; font: bold 14px monospace; border: 1px solid #999; border-radius: 3px; background: #c8d0d8; color: #222; }
-      #board [data-state="init"]:hover { background: #d8e0e8; }
-      #board [data-state="flagged"]::before { content: "⚑"; color: #c22; }
-      #board [data-state="open"] { background: #f2f2f2; border-color: #ddd; }
-      #board [data-state="open"][data-is-mine="true"] { background: #e55; }
-      #board [data-state="open"][data-is-mine="true"]::before { content: "✱"; }
-    </style>
-  </head>
-  <body>
-    <header>
-      <button id="new">New game</button>
-      <span id="status" role="status"></span>
-    </header>
-    <div id="board"></div>
-    <script>
-      const SIZE = 10
-      const MINES = 10
-      const board = document.getElementById('board')
-      const status = document.getElementById('status')
-      board.style.gridTemplateColumns = `repeat(${SIZE}, max-content)`
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minesweeper</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-content: center; gap: 12px;
+    background: #e9edf1; color: #1f2933; font: 16px system-ui, sans-serif;
+  }
+  header { display: flex; justify-content: space-between; align-items: center; }
+  header span { min-width: 64px; font-variant-numeric: tabular-nums; }
+  #time { text-align: right; }
+  #restart { padding: 6px 14px; border: 1px solid #9aa5b1; border-radius: 6px; background: #fff; color: inherit; font: inherit; cursor: pointer; }
+  #board { display: grid; gap: 2px; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  .cell {
+    width: 36px; height: 36px; padding: 0; border: 0; border-radius: 4px;
+    background: #8fa3b8; color: #1f2933; font: bold 17px system-ui, sans-serif; cursor: pointer;
+  }
+  .cell:hover { background: #a1b3c6; }
+  .cell:focus-visible, #restart:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 1px; }
+  .cell[data-state="open"] { background: #fff; }
+  .cell[data-state="open"][data-is-mine="true"] { background: #e5484d; }
+  .cell[data-n="1"] { color: #1d4ed8; } .cell[data-n="2"] { color: #15803d; }
+  .cell[data-n="3"] { color: #c81e1e; } .cell[data-n="4"] { color: #5b21b6; }
+  .cell[data-n="5"] { color: #92400e; } .cell[data-n="6"] { color: #0e7490; }
+  #status { margin: 0; min-height: 1.5em; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <span id="mines"></span>
+  <button id="restart" type="button">New game</button>
+  <span id="time"></span>
+</header>
+<main id="board" aria-label="Minefield"></main>
+<p id="status" role="status"></p>
 
-      const isMine = (cell) => cell.dataset.isMine === 'true'
-      const count = (selector) => board.querySelectorAll(selector).length
+<script>
+const WIDTH = 9, HEIGHT = 9, MINES = 10;
+const $ = id => document.getElementById(id);
 
-      function newGame() {
-        const mines = new Set()
-        while (mines.size < MINES) mines.add(Math.floor(Math.random() * SIZE * SIZE))
-        board.replaceChildren(
-          ...Array.from({ length: SIZE * SIZE }, (_, i) => {
-            const cell = document.createElement('button')
-            cell.dataset.x = i % SIZE
-            cell.dataset.y = Math.floor(i / SIZE)
-            cell.dataset.state = 'init'
-            cell.dataset.isMine = mines.has(i)
-            return cell
-          }),
-        )
-        updateStatus()
-      }
+let cells, outcome, seconds, ticker;
 
-      function neighbours(cell) {
-        const x = Number(cell.dataset.x)
-        const y = Number(cell.dataset.y)
-        return [...board.children].filter(
-          (c) => c !== cell && Math.abs(c.dataset.x - x) <= 1 && Math.abs(c.dataset.y - y) <= 1,
-        )
-      }
+// The 3x3 block centred on a cell, including the cell itself (`around` in the spec).
+const around = c => cells.filter(d => Math.abs(d.x - c.x) <= 1 && Math.abs(d.y - c.y) <= 1);
+const minesAround = c => around(c).filter(d => d.mine).length;
 
-      // Opens a cell, spreading outwards from cells with no mines around them.
-      // The spread opens flagged cells too: they're known to be safe, and unflagging
-      // one later would otherwise leave an unopened cell next to an open empty one.
-      function open(start) {
-        const queue = [start]
-        while (queue.length) {
-          const cell = queue.pop()
-          if (cell.dataset.state === 'open') continue
-          cell.dataset.state = 'open'
-          if (isMine(cell)) continue
-          const around = neighbours(cell)
-          const mines = around.filter(isMine).length
-          if (mines) cell.textContent = mines
-          else queue.push(...around)
-        }
-      }
+function newGame() {
+  stopClock();
+  outcome = null;
+  seconds = 0;
+  cells = Array.from({ length: WIDTH * HEIGHT }, (_, i) => ({
+    x: i % WIDTH, y: Math.floor(i / WIDTH), state: "init", mine: false, el: null,
+  }));
+  for (let left = MINES; left > 0; left--) placeMine();
 
-      // The board stays playable after a win or loss: the spec has no "game over" state.
-      function updateStatus() {
-        if (count('[data-state="open"][data-is-mine="true"]')) status.textContent = 'Boom! You hit a mine.'
-        else if (!count('[data-is-mine="false"]:not([data-state="open"])')) status.textContent = 'You win!'
-        else status.textContent = `Mines left: ${MINES - count('[data-state="flagged"]')}`
-      }
+  $("board").style.gridTemplateColumns = `repeat(${WIDTH}, 36px)`;
+  $("board").replaceChildren(...cells.map(c => {
+    c.el = document.createElement("button");
+    c.el.type = "button";
+    c.el.className = "cell";
+    c.el.dataset.x = c.x;
+    c.el.dataset.y = c.y;
+    c.el.addEventListener("click", () => leftClick(c));
+    c.el.addEventListener("contextmenu", e => { e.preventDefault(); toggleFlag(c); });
+    c.el.addEventListener("keydown", e => {
+      if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey) toggleFlag(c);
+    });
+    return c.el;
+  }));
+  render();
+}
 
-      board.addEventListener('click', (e) => {
-        const cell = e.target.closest('[data-state="init"]')
-        if (!cell) return
-        open(cell)
-        updateStatus()
-      })
+function placeMine(except) {
+  const free = cells.filter(c => !c.mine && c !== except);
+  free[Math.floor(Math.random() * free.length)].mine = true;
+}
 
-      board.addEventListener('contextmenu', (e) => {
-        e.preventDefault()
-        const cell = e.target.closest('[data-state]')
-        if (!cell || cell.dataset.state === 'open') return
-        cell.dataset.state = cell.dataset.state === 'init' ? 'flagged' : 'init'
-        updateStatus()
-      })
+function leftClick(c) {
+  if (c.state === "init") {
+    // The first cell opened is never a mine.
+    if (c.mine && !cells.some(d => d.state === "open")) {
+      placeMine(c);
+      c.mine = false;
+    }
+    open(c);
+  } else if (c.state === "open") {
+    // Chord: the flags account for every mine, so open everything else.
+    const block = around(c);
+    if (block.filter(d => d.state === "flagged").length === minesAround(c)) {
+      block.filter(d => d.state === "init").forEach(open);
+    }
+  }
+  finishMove();
+}
 
-      document.getElementById('new').addEventListener('click', newGame)
-      newGame()
-    </script>
-  </body>
+// Opening a cell with no mines around opens its whole block, and so on outward.
+// That includes wrongly flagged cells: otherwise, removing such a flag later
+// would leave an unopened cell beside an open empty one.
+function open(start) {
+  const queue = [start];
+  while (queue.length) {
+    const c = queue.pop();
+    if (c.state === "open") continue;
+    c.state = "open";
+    if (minesAround(c) === 0) queue.push(...around(c));
+  }
+}
+
+function toggleFlag(c) {
+  if (c.state === "init") c.state = "flagged";
+  else if (c.state === "flagged") c.state = "init";
+  finishMove();
+}
+
+// The spec's behaviours have no "game over" exception, so the board stays
+// playable after a win or a loss. Only the outcome and the clock are final.
+function finishMove() {
+  if (!outcome) {
+    if (cells.some(c => c.mine && c.state === "open")) outcome = "lost";
+    else if (cells.every(c => c.mine || c.state === "open")) outcome = "won";
+    if (outcome) stopClock();
+    else if (!ticker && cells.some(c => c.state === "open")) {
+      ticker = setInterval(() => { seconds++; renderClock(); }, 1000);
+    }
+  }
+  render();
+}
+
+function stopClock() {
+  clearInterval(ticker);
+  ticker = null;
+}
+
+function renderClock() { $("time").textContent = `⏱ ${seconds}`; }
+
+function render() {
+  for (const c of cells) {
+    const n = minesAround(c);
+    const showMine = c.mine && (c.state === "open" || (outcome === "lost" && c.state === "init"));
+    const showCount = c.state === "open" && !c.mine && n > 0;
+    c.el.dataset.state = c.state;
+    c.el.dataset.isMine = c.mine;
+    if (showCount) c.el.dataset.n = n; else delete c.el.dataset.n;
+    c.el.textContent = c.state === "flagged" ? "🚩" : showMine ? "💣" : showCount ? n : "";
+    const label = c.state === "flagged" ? "flagged" : showMine ? "mine"
+      : c.state === "init" ? "unopened" : n ? `${n} nearby` : "empty";
+    c.el.setAttribute("aria-label", `Column ${c.x + 1}, row ${c.y + 1}: ${label}`);
+  }
+  $("mines").textContent = `🚩 ${MINES - cells.filter(c => c.state === "flagged").length}`;
+  $("status").textContent = outcome === "won" ? "You cleared the field!"
+    : outcome === "lost" ? "Boom! You hit a mine." : "";
+  renderClock();
+}
+
+$("restart").addEventListener("click", newGame);
+newGame();
+</script>
+</body>
 </html>

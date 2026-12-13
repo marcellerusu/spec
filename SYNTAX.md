@@ -191,8 +191,8 @@ behaviour name(param: type, ...)
 - **`where` is the guard.** It replaces `pre(...)` and leading `assume`s.
 - **Where parameters come from:**
   - **From a caller, when supplied:** `flag(x, y)`. The `where` is checked
-    against them. If it fails, the run is skipped, not failed (as in
-    `SEMANTICS.md`).
+    against them. If it doesn't hold, the run is skipped when nothing has been
+    clicked yet, and failed after that (as in `SEMANTICS.md`).
   - **Otherwise from the page, with the same rules as `pre`:**
     1. The runner lists every candidate on the page.
     2. It checks `where` for each one in a single round trip.
@@ -207,6 +207,23 @@ behaviour name(param: type, ...)
 - A behaviour that starts by calling another behaviour with its own values
   takes on that behaviour's `where` (as in `SEMANTICS.md`).
 
+### Invariants
+
+```
+invariant cells_are_unique(x: nat, y: nat)
+  where some(cell(x, y, _, _))
+{
+  assert len(cell(x, y, _, _)) == 1
+}
+```
+
+- Something that's true of the page all the time, not something the user does.
+  It's checked on load and after every action of every behaviour.
+- It's written like a behaviour, but **`where` means every match**, not one
+  picked at random.
+- The body can only contain `assert` and `if`. An invariant can't be called.
+- It only sees the page as it is now, so it can't compare before and after.
+
 ### Statements
 
 | Statement | Meaning |
@@ -217,6 +234,7 @@ behaviour name(param: type, ...)
 | `if cond { ... }` | Run the block only if `cond` holds when it's reached. |
 | `name := all(p)` | Read every element matching `p` now, and name the list. |
 | `for d in list where cond { ... }` | Read values out of each element through `d` and run the block. The `where` is optional. |
+| `pick d in list where cond` | Pick one element at random and use its values in the rest of the block. The `where` is optional. |
 | `name(args)` | Call another behaviour. |
 
 Other actions (`type`, ...) and inputs are out of scope for now.
@@ -239,21 +257,39 @@ Other actions (`type`, ...) and inputs are out of scope for now.
 - `all(...)` can also be written inline:
   `for cell(x: x1, y: y1, _, _) in all(cell(_, _, state: .open, _)) { ... }`.
 
+### `pick`
+
+```
+pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
+  where some(around(x: i, y: j, _, mine: true))
+```
+
+- It's for values that can't be chosen in the behaviour's own `where`, because
+  they depend on what earlier actions did.
+- It reads like `for`, with the same rules for `d` and the list, but takes **one**
+  match at random from those that pass its `where`.
+- Its names can be used until the end of the block it's in.
+- If nothing passes, the run is skipped.
+
 ### Conditions
 
 - `some(p)`: at least one element matches `p`.
 - `none(p)`: no element matches `p`. This is the only way to say "all":
   "every neighbour is open" is written as "no neighbour is not open".
 - `cond and cond`.
-- There's no counting. A count like "9 neighbours" breaks at the board's edges,
-  while `none` is safe at edges because off-board coordinates never match.
+- `len(p) == len(q)`, `len(p) == 3`: how many elements match. `len` goes on the
+  left, and `==` is the only comparison.
+  - Prefer `none` for "all": a fixed count like "9 neighbours" breaks at the
+    board's edges, while `none` is safe there because off-board coordinates
+    never match.
 
 ## Variables: making a new name vs using one
 
-- **New names are made in exactly three places:**
-  - behaviour parameters,
+- **New names are made in exactly four places:**
+  - behaviour and invariant parameters,
   - the left side of `:=`,
-  - the names in the pattern on the left of a `for ... in`.
+  - the names in the pattern on the left of a `for ... in`,
+  - the names in the pattern on the left of a `pick ... in`.
 - **Everywhere else, a name is a use.** `cell(x: x1, y: y1, _, _)` means the cell
   at the existing `x1, y1`. A name that hasn't been made yet is an error.
 - **Reusing a name that's already in scope (shadowing) is an error.**
@@ -267,7 +303,7 @@ conditions, commands, behaviours), so `.spec` and `.tsx` specs run on the same
 engine: `npx tsx src/cli.ts minesweeper.spec minesweeper.html`.
 
 - **Checked at compile time:** every behaviour is built once with stand-in
-  values, entering every `for` body. That catches:
+  values, entering every `for` body and everything after a `pick`. That catches:
   - names, labels and argument counts,
   - types and enum cases,
   - reusing a name,
@@ -281,10 +317,10 @@ engine: `npx tsx src/cli.ts minesweeper.spec minesweeper.html`.
   - `for d in all(p)` → `forAll` of `p` and `d` combined, preceded by a check
     that every element of `p` fits `d`.
 - **Restrictions for now:**
-  - The pattern after `for` may only contain new names and `_`. Filter in
+  - The pattern after `for` or `pick` may only contain new names and `_`. Filter in
     `all(...)` instead.
   - A list from `:=` can't be read after an action (a click or a behaviour
-    call) that comes between `:=` and the `for`. That would need a real
+    call) that comes between `:=` and the `for` or `pick`. That would need a real
     snapshot, which isn't implemented. It's a compile error for now.
   - The candidates come from the first `some(...)` in `where` that reads every
     parameter. Parameters split across several `some(...)` clauses aren't

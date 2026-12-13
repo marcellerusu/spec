@@ -250,11 +250,11 @@ describe('pre', () => {
     for (let i = 0; i < 10; i++) await start(parent)
   })
 
-  test('a later call re-checks its guard, and a failure there skips the parent', async () => {
+  test('a later call re-checks its guard, and not holding after an action fails the parent', async () => {
     await html(`<button data-x="1" data-y="0" data-state="init" onclick="this.dataset.state = 'flagged'"></button>`)
     const child = pre(and(cell, open), () => [])
     const parent = pre(cell, (c) => [click(cell(c)), child(c)])
-    await assert.rejects(start(parent), (e) => e instanceof Skip && /assume failed in/.test(e.message))
+    await assert.rejects(start(parent), (e) => e instanceof Failure && /assume failed in/.test(e.message))
   })
 })
 

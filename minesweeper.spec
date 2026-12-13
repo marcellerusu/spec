@@ -22,6 +22,12 @@ behaviour expand(x: nat, y: nat)
   }
 }
 
+invariant cells_are_unique(x: nat, y: nat)
+  where some(cell(x, y, _, _))
+{
+  assert len(cell(x, y, _, _)) == 1
+}
+
 behaviour chord(x: nat, y: nat)
   where some(cell(x, y, state: .open, _))
     and len(around(x, y, state: .flagged, _))
@@ -31,17 +37,40 @@ behaviour chord(x: nat, y: nat)
   assert none(around(x, y, state: .init, mine: false))
 }
 
-behaviour right_click_init(x: nat, y: nat)
+behaviour flag(x: nat, y: nat)
   where some(cell(x, y, state: .init, _))
 {
   right click cell(x, y, _, _)
   assert some(cell(x, y, state: .flagged, _))
 }
 
-behaviour right_click_flagged(x: nat, y: nat)
-  where some(cell(x, y, _, _))
+behaviour unflag(x: nat, y: nat)
+  where some(cell(x, y, state: .flagged, _))
 {
-  right_click_init(x, y)
   right click cell(x, y, _, _)
   assert some(cell(x, y, state: .init, _))
+}
+
+behaviour flag_then_unflag(x: nat, y: nat)
+  where some(cell(x, y, _, _))
+{
+  flag(x, y)
+  unflag(x, y)
+}
+
+behaviour play_game(x: nat, y: nat)
+  where some(cell(x, y, state: .init, mine: false))
+    and none(around(x, y, _, mine: true))
+{
+  expand(x, y)
+
+  for cell(x: mx, y: my, _, _) in all(cell(_, _, state: .init, mine: true)) {
+    flag(x: mx, y: my)
+  }
+
+  pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
+    where some(around(x: i, y: j, _, mine: true))
+      and some(around(x: i, y: j, state: .init, mine: false))
+
+  chord(x: i, y: j)
 }

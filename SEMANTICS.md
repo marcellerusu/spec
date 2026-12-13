@@ -176,8 +176,11 @@ A pattern is JSX that describes what part of the DOM looks like.
 - **Calling a behaviour builds a command.** `child(c)` runs `child` with `c`
   bound; `child()` lets the interpreter pick, as the runner does.
   - **Bound by the caller:** the child's pattern is checked again, along with
-    its leading `assume`s. If that fails, the whole run is skipped, including
-    every parent. It's never a failure.
+    its leading `assume`s. If that doesn't hold:
+    - **before any action in the run**, the whole run is skipped, including every
+      parent: the values were just a bad pick.
+    - **after an action**, the run fails at the call. The spec led the page to a
+      state where the child should apply, so skipping would hide a bug.
   - If a behaviour *starts* by calling a child with bound values, the child's
     guard is part of the parent's guard, so the parent only picks values the
     child accepts.
@@ -186,6 +189,22 @@ A pattern is JSX that describes what part of the DOM looks like.
   P is false. There's no `seen` set and nothing that can fail to terminate.
 - Prefer inline code with no helpers. Patterns are the only shared vocabulary.
 - (`pre(...)` is a wrapper because TS doesn't allow decorators on plain functions.)
+
+## Invariants
+
+- An `invariant` (spec language only) is checked on page load and after every
+  action, once the page has settled, whichever behaviour is running. It's checked
+  for every match of its `where`.
+- Use one for what has to hold in every state (e.g. cells are unique). It's
+  stricter than an `assert` in a behaviour: it removes freedom from the app in
+  every state a run can reach.
+- All invariants are checked together, in two round trips (read the matches,
+  then check their conditions).
+- **A failure belongs to the invariant, not the behaviour that was running.** The
+  run stops there and is counted as `stopped`, neither passed nor failed. The
+  report says which action broke it, or that it was already broken on page load.
+- The report counts checks, not runs. An invariant that never had a match to
+  check is reported as `?`.
 
 ## Running
 
@@ -205,8 +224,10 @@ A pattern is JSX that describes what part of the DOM looks like.
   - any JS errors the page threw.
   The exit code is 1 if anything failed.
 - Skipped runs are grouped by reason (e.g. `nothing on the page matches ...`).
-- A behaviour where every run was skipped is reported as `?`, because nothing
-  was actually checked.
+- **Calls between behaviours are reported too**, under the one that was called:
+  `called by play_game: 20 passed, 0 failed`. It counts calls, not runs.
+- A behaviour where every run was skipped, and which no other behaviour
+  called, is reported as `?`, because nothing was actually checked.
 
 ## Open
 
