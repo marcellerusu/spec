@@ -11,7 +11,7 @@ pattern cell(x: nat, y: nat, state: State, mine: bool) is
   <any data-x={x} data-y={y} data-state={state} data-is-mine={mine} />
 
 pattern around(x: nat, y: nat, state: State, mine: bool) is
-  <any data-x={within(x - 1, x + 1)} data-y={within(y - 1, y + 1)} data-state={state} data-is-mine={mine} />
+  <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} data-state={state} data-is-mine={mine} />
 `
 
 describe('called behaviours', () => {

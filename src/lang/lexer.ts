@@ -15,7 +15,7 @@ export class SpecSyntaxError extends Error {
 }
 
 // longest first, so `==` wins over `=`
-const PUNCT = ['==', '/>', '</', '(', ')', '{', '}', '<', '>', ',', ':', '.', '=', '+', '-', '*', '/', '&']
+const PUNCT = ['..=', '..', '==', '/>', '</', '(', ')', '{', '}', '<', '>', ',', ':', '.', '=', '+', '-', '*', '/', '&']
 
 // What the characters mean depends on where they are, innermost last:
 //   code      outside literals, and inside `{...}`
@@ -49,11 +49,9 @@ export function lex(src: string): Token[] {
       out.push({ t: 'text', v: src.slice(from, i), ...start })
       continue
     }
-    if (src.startsWith('//', i)) {
-      while (i < src.length && src[i] !== '\n') i++
-      continue
-    }
     const start = { line, col: col() }
+    if (src.startsWith('//', i) || src.startsWith('/*', i))
+      throw new SpecSyntaxError(`there are no comments: whatever matters has to be specified`, start.line, start.col)
     if (/[A-Za-z_]/.test(c)) {
       const name = mode() === 'code' ? /^[A-Za-z_][A-Za-z0-9_]*/ : /^[A-Za-z_][A-Za-z0-9_-]*/
       const m = name.exec(src.slice(i))!

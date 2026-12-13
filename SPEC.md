@@ -32,9 +32,9 @@ The spec is the source of truth. The loop:
   to a list of commands, and an interpreter runs them later. That lets the
   interpreter look at a body before running it, which is how a call at the start
   of a behaviour adds to its `where` (see [Calling a behaviour](#calling-a-behaviour)).
-  - It's also why this is a separate language: in TS, `if` and `x - 1` can't be
-    captured as data, so specs need `forAll`/`when`/`pre`. Here `for` and `where`
-    are real syntax.
+- **No comments.** Nothing in a spec is only for the reader. Behaviour explained
+  in a comment is never checked, so whatever matters has to be specified. `//` and
+  `/*` are errors (in the text of a literal, they're just text).
 
 ## Example
 
@@ -48,7 +48,7 @@ pattern cell(x: nat, y: nat, state: State, mine: bool) is
 
 pattern around(x: nat, y: nat, state: State, mine: bool) is
   cell(_, _, state, mine)
-    & <any data-x={within(x - 1, x + 1)} data-y={within(y - 1, y + 1)} />
+    & <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} />
 
 behaviour expand(x: nat, y: nat)
   where some(cell(x, y, state: .init, _))
@@ -137,18 +137,24 @@ A JSX-like literal is **data**: a description of one element.
   is an error.
 - **An attribute with no value** only has to be there, whatever its value:
   `<button disabled />`.
-- **An attribute value is a value or a matcher:**
+- **An attribute value is a value or a range:**
   - a value: `"open"`, `3`, `x`, `x - 1`.
     - Arithmetic is `+`, `-` and `*`, with parentheses. `*` binds tighter. It works
       wherever a number does, e.g. `len(p) == width * height`.
     - Strings compare as strings.
     - Numbers compare numerically: `data-x={3}` matches `data-x="3"` and
       `data-x="3.0"`.
-  - `within(a, b)`: any number from `a` to `b`, inclusive. This lets a single
+  - a range, as in Rust: `a..b` is any number from `a` up to but not including
+    `b` (`0..4` is `0 <= _ < 4`), and `a..=b` includes `b`. This lets a single
     pattern describe an area, e.g. `around` (a 3×3 block).
+    - Both ends are needed, and they're numbers: `..4` and `1..` are errors.
+    - `..` binds looser than arithmetic, so `x - 1..=x + 1` means
+      `(x - 1)..=(x + 1)`.
+    - It isn't only about integers: `0..4` matches `data-x="3.5"`.
+    - An empty range (`3..3`, `4..0`) never matches. It isn't an error.
   - An attribute that isn't a valid number (empty, `"abc"`) never matches a
-    number or `within`.
-- Matchers only appear as attribute values. They are never passed as arguments
+    number or a range.
+- Ranges only appear as attribute values. They are never passed as arguments
   to a pattern, so a `nat` parameter always holds a `nat`.
 - **Children** are other literals, text, or a pattern in braces:
   `<div>{cell(x, y, _, _)}</div>`.
@@ -225,7 +231,7 @@ pattern b is a & <div><div /></div>
 - **It only adds constraints.** Anything that matches `p & q` also matches `p`.
   Attributes, tags and children from both sides all have to hold.
 - **The same attribute on both sides has to satisfy both.**
-  `cell(_, _, state, mine) & <any data-x={within(1, 3)} />` narrows `data-x`.
+  `cell(_, _, state, mine) & <any data-x={1..=3} />` narrows `data-x`.
   `<any data-s="a" /> & <any data-s="b" />` never matches. This isn't reported
   as an error, so `none(...)` of it always passes.
 - **Two different tags** (`<button /> & <div />`) are a compile error. `<any>`
@@ -493,7 +499,7 @@ invariant cells_are_unique(x: nat, y: nat)
 
 These can't be used as names: `enum`, `pattern`, `behaviour`, `invariant`, `is`,
 `where`, `and`, `click`, `right`, `hover`, `keypress`, `assert`, `for`, `pick`, `match`, `in`, `all`, `some`,
-`none`, `len`, `within`, `true`, `false`, `nat`, `bool`, `_`. Enum cases, tags and
+`none`, `len`, `true`, `false`, `nat`, `bool`, `_`. Enum cases, tags and
 attributes can be any of these (`Side.right`), because they're the page's words.
 
 ## Running
@@ -533,8 +539,7 @@ How the current implementation does it. None of this is part of the language.
 ### Compiling
 
 `src/lang/` compiles a `.spec` file into the runtime's data (patterns,
-conditions, commands, behaviours). `.tsx` specs build the same data, so both run
-on the same engine.
+conditions, commands, behaviours), which `src/runtime.ts` interprets.
 
 - **Checked at compile time:** every behaviour is built once with stand-in
   values, entering every `for` body, every block of a `match` and everything after
@@ -549,7 +554,7 @@ on the same engine.
   Errors report `file:line`.
 - Every command records the spec line it came from, for error messages.
 - **Compiled as:**
-  - `where` → `pre` + leading `assume`s.
+  - `where` → the pattern that lists the candidates + leading `assume`s.
   - the `where` of a `for` → `when`.
   - `match` → the commands of the block for its case. The value is known when a
     body is built, so nothing is left to decide while it runs.
@@ -559,10 +564,10 @@ on the same engine.
 ### Matching
 
 - **Matching runs in the browser.** Node sends the pattern as plain data
-  (matchers are a fixed set, e.g. `within(2, 4)` → `{$within: [2, 4]}`). The
+  (e.g. `2..=4` → `{$range: {lo: 2, hi: 4, inclusive: true}}`). The
   matching code runs in the page, and handles CSS, numbers and nesting there.
 - **CSS narrows, JS decides.** Strings compare in CSS, always quoted and escaped
-  (`[data-state="open"]`). For numbers and `within`, CSS only checks that the
+  (`[data-state="open"]`). For numbers and ranges, CSS only checks that the
   attribute is present (`[data-x]`), and JS converts the value and compares it.
   Ranges are never expanded into lists of values. Revisit only if this turns out
   to be slow.

@@ -1,0 +1,288 @@
+import assert from 'node:assert/strict'
+import { after, before, beforeEach, describe, test } from 'node:test'
+import { chromium, selectors, type Browser, type Page } from 'playwright'
+import { compile } from '../src/lang/compile.ts'
+import { ENGINE, Failure, Skip, findAll, setPage, start } from '../src/runtime.ts'
+
+const HEADER = `
+pattern cell(x: nat, y: nat) is <any data-x={x} data-y={y} />
+pattern open is <any data-state="open" />
+`
+
+let browser: Browser
+let page: Page
+
+before(async () => {
+  await selectors.register('spec', { content: ENGINE })
+  browser = await chromium.launch()
+  page = await browser.newPage()
+  setPage(page)
+})
+after(() => browser.close())
+
+const html = (body: string) => page.setContent(`<!doctype html><body>${body}</body>`)
+
+// runs statements in a behaviour with no parameters
+const perform = (body: string) => start(compile(HEADER + `behaviour b() { ${body} }`).b)
+
+const find = (pattern: string) =>
+  perform(`assert some(${pattern})`).then(
+    () => true,
+    (e) => {
+      if (e instanceof Failure) return false
+      throw e
+    },
+  )
+
+// the values a behaviour with these parameters can start with
+const candidates = (params: string, pattern: string) =>
+  findAll(compile(HEADER + `behaviour b(${params}) where some(${pattern}) {}`).b.node)
+
+const failure = (message: RegExp) => (e: unknown) => e instanceof Failure && message.test(e.message)
+
+describe('attributes', () => {
+  beforeEach(() => html(`<table><tr><td data-x="1" data-y="2" data-state="open" class="extra"></td></tr></table>`))
+
+  test('<any> matches any tag, extra attributes are ignored', async () => {
+    assert.equal(await find(`<any data-state="open" />`), true)
+    assert.equal(await find(`<td data-state="open" />`), true)
+    assert.equal(await find(`<div data-state="open" />`), false)
+  })
+
+  test('a missing attribute or different value does not match', async () => {
+    assert.equal(await find(`<any data-state="init" />`), false)
+    assert.equal(await find(`<any data-flag="yes" />`), false)
+  })
+
+  test('&: one element must match every part', async () => {
+    assert.equal(await find(`cell(x: 1, y: 2) & open`), true)
+    assert.equal(await find(`cell(x: 1, y: 3) & open`), false)
+  })
+
+  test('string values with quotes and brackets are escaped', async () => {
+    await html(`<p data-label='say "hi" ] \\ there'></p>`)
+    assert.equal(await find(String.raw`<any data-label={"say \"hi\" ] \\ there"} />`), true)
+  })
+})
+
+describe('numbers', () => {
+  test('numbers compare numerically: "3.0" matches 3', async () => {
+    await html(`<b data-x="3.0"></b>`)
+    assert.equal(await find(`<any data-x={3} />`), true)
+    assert.equal(await find(`<any data-x={2..=4} />`), true)
+    assert.equal(await find(`<any data-x={4..=5} />`), false)
+  })
+
+  for (const bad of ['', 'abc', '0x3', ' 3 ', '1e1', 'Infinity'])
+    test(`"${bad}" is not a number`, async () => {
+      await html(`<b data-x="${bad}"></b>`)
+      assert.equal(await find(`<any data-x={-1000000000..=1000000000} />`), false)
+      assert.deepEqual(await candidates('x: nat', `<any data-x={x} />`), [])
+    })
+})
+
+describe('nesting', () => {
+  test('children match descendants at any depth', async () => {
+    await html(`<table><tr><td data-state="open"><span><b data-is-mine="true"></b></span></td></tr></table>`)
+    assert.equal(await find(`<any data-state="open"><any data-is-mine="true" /></any>`), true)
+    assert.equal(await find(`<any data-state="init"><any data-is-mine="true" /></any>`), false)
+  })
+
+  test('the outermost element is the match', async () => {
+    await html(`<div id="a" data-state="open"><b data-m="1"></b><b data-m="1"></b></div>`)
+    const p = `<any data-state="open"><any data-m="1" /></any>`
+    await perform(`assert len(${p}) == 1 and some(${p} & <any id="a" />)`)
+    // the selector `click` and `hover` use
+    const { node } = compile(`behaviour b() where some(${p}) {}`).b
+    const target = page.locator(`spec=${encodeURIComponent(JSON.stringify(node))}`)
+    assert.equal(await target.count(), 1)
+    assert.equal(await target.getAttribute('id'), 'a')
+  })
+})
+
+describe('reading values', () => {
+  const XY = 'x: nat, y: nat'
+
+  test('values are typed', async () => {
+    await html(`<b data-x="1" data-y="2" data-on="true"></b><b data-x="3" data-y="4" data-on="false"></b>`)
+    assert.deepEqual(await candidates(`${XY}, on: bool`, `cell(x, y) & <any data-on={on} />`), [{ x: 1, y: 2, on: true }, { x: 3, y: 4, on: false }])
+  })
+
+  test('values are distinct', async () => {
+    await html(`<b data-x="1" data-y="1"></b><i data-x="1" data-y="1"></i>`)
+    assert.deepEqual(await candidates(XY, `cell(x, y)`), [{ x: 1, y: 1 }])
+  })
+
+  test('the same parameter in two places must have the same value', async () => {
+    await html(`<b data-x="1" data-y="0" data-other="1"></b><b data-x="2" data-y="0" data-other="9"></b>`)
+    assert.deepEqual(await candidates(XY, `cell(x, y) & <any data-other={x} />`), [{ x: 1, y: 0 }])
+  })
+
+  test('values can be read from nested elements', async () => {
+    await html(`<table><tr data-row="0"><td data-x="5"></td><td data-x="6"></td></tr></table>`)
+    assert.deepEqual(await candidates('r: nat, x: nat', `<tr data-row={r}><td data-x={x} /></tr>`), [{ r: 0, x: 5 }, { r: 0, x: 6 }])
+  })
+})
+
+describe('click', () => {
+  const CLICK = `click cell(x: 0, y: 0)`
+  const OPENED = `assert some(cell(x: 0, y: 0) & open)`
+
+  test('needs exactly one match', async () => {
+    await html(`<button data-x="1" data-y="1"></button><button data-x="1" data-y="1"></button>`)
+    await assert.rejects(perform(`click cell(x: 1, y: 1)`), failure(/found 2/))
+    await assert.rejects(perform(`click cell(x: 9, y: 9)`), failure(/found 0/))
+  })
+
+  test('waits for delayed DOM updates to settle', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init"
+      onclick="setTimeout(() => this.dataset.state = 'open', 50)"></button>`)
+    await perform(`${CLICK} ${OPENED}`)
+  })
+
+  test('waits for timers the action starts, however long the DOM is quiet meanwhile', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init"
+      onclick="setTimeout(() => setTimeout(() => this.dataset.state = 'open', 200), 200)"></button>`)
+    await perform(`${CLICK} ${OPENED}`)
+  })
+
+  test('waits for requests the action starts', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init"
+      onclick="fetch('data:,open').then((r) => r.text()).then((t) => this.dataset.state = t)"></button>`)
+    await perform(`${CLICK} ${OPENED}`)
+  })
+
+  test('long timers are not part of the reaction, so they do not hold it up', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init"
+      onclick="this.dataset.state = 'open'; setTimeout(() => this.remove(), 3000)"></button>`)
+    const t = performance.now()
+    await perform(`${CLICK} ${OPENED}`)
+    assert.ok(performance.now() - t < 1000)
+  })
+
+  test('a page that never settles fails the action', async () => {
+    await html(`<button data-x="0" data-y="0" onclick="setInterval(() => this.dataset.n = Math.random(), 10)"></button>`)
+    await assert.rejects(perform(CLICK), failure(/didn't settle.*kept changing/))
+  })
+})
+
+describe('right click', () => {
+  test('fires contextmenu, not click', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init"
+      onclick="this.dataset.state = 'open'"
+      oncontextmenu="event.preventDefault(); this.dataset.state = 'flagged'"></button>`)
+    await perform(`right click cell(x: 0, y: 0) assert some(cell(x: 0, y: 0) & <any data-state="flagged" />)`)
+  })
+
+  test('needs exactly one match', async () => {
+    await html(``)
+    await assert.rejects(perform(`right click cell(x: 0, y: 0)`), failure(/^right click: .*found 0/))
+  })
+})
+
+describe('hover', () => {
+  test('moves the mouse over the element, and off the last one', async () => {
+    await html(`<b data-x="0" data-y="0">a</b><b data-x="1" data-y="0">b</b>`)
+    for (const x of [0, 1]) {
+      await perform(`hover cell(x: ${x}, y: 0)`)
+      assert.deepEqual(await page.locator('b:hover').evaluateAll((els) => els.map((el: any) => el.dataset.x)), [String(x)])
+    }
+  })
+
+  test('needs exactly one match', async () => {
+    await html(``)
+    await assert.rejects(perform(`hover cell(x: 0, y: 0)`), failure(/hover: .*found 0/))
+  })
+})
+
+describe('keypress', () => {
+  test('presses the key, without focusing or clicking anything', async () => {
+    await html(`<button onclick="document.body.dataset.clicked = ''"></button>
+      <script>onkeydown = (e) => { document.body.dataset.state = e.key + ' ' + e.target.tagName }</script>`)
+    for (const [key, name] of [['space', ' '], ['up', 'ArrowUp'], ['enter', 'Enter']]) {
+      await perform(`keypress .${key}`)
+      assert.equal(await page.locator('body').getAttribute('data-state'), `${name} BODY`)
+    }
+    assert.equal(await find(`<body data-clicked />`), false)
+  })
+
+  test('waits for a delayed update', async () => {
+    await html(`<script>onkeydown = () => setTimeout(() => (document.body.dataset.state = 'open'), 200)</script>`)
+    await perform(`keypress .escape assert some(open)`)
+  })
+})
+
+describe('conditions', () => {
+  test('some / none', async () => {
+    await html(`<b data-x="1" data-y="1" data-state="open"></b>`)
+    await perform(`assert some(open) assert none(<any data-state="init" />)`)
+    await assert.rejects(perform(`assert none(open)`), Failure)
+  })
+
+  test('an assert failure points at its spec line', async () => {
+    await html(``)
+    const { b } = compile(`behaviour b() {\n  assert some(<p />)\n}`, 'f.spec')
+    await assert.rejects(start(b), (e) => {
+      assert.deepEqual((e as Failure).where, { file: 'f.spec', line: 2, code: 'assert some(<p />)' })
+      return true
+    })
+  })
+
+  test('for and its where read the page when they are reached', async () => {
+    await html(`<button data-x="0" data-y="0" data-state="init" onclick="this.dataset.state = 'open'"></button>
+      <b data-x="1" data-y="0" data-state="init"></b>`)
+    // the block only fails if it's entered, which takes the click
+    await assert.rejects(
+      perform(`click cell(x: 0, y: 0) for cell(x: a, y: b) in all(open) where some(cell(x: a, y: b) & open) { assert none(cell(x: a, y: b)) }`),
+      (e) => e instanceof Failure && JSON.stringify(e.trail.at(-1)!.c) === '{"a":0,"b":0}',
+    )
+  })
+
+  test('a failure inside for names the values', async () => {
+    await html(`<b data-x="0" data-y="0" data-state="open" data-z="1"></b><b data-x="1" data-y="0" data-state="open"></b>`)
+    const { b } = compile(HEADER + `behaviour b() {
+      for cell(x: a, y: b) in all(open) {
+        assert some(cell(x: a, y: b) & <any data-z="1" />)
+      }
+    }`)
+    await assert.rejects(start(b), (e) => {
+      assert.deepEqual((e as Failure).trail, [{ name: 'b', c: {} }, { name: 'for cell(x: a, y: b) in all(open)', c: { a: 1, b: 0 } }])
+      return true
+    })
+  })
+})
+
+describe('where', () => {
+  const XY = `(x: nat, y: nat) where some(cell(x, y)`
+
+  test('only picks values for which all of it holds', async () => {
+    await html(`<b data-x="1" data-y="0"></b><b data-x="2" data-y="0" data-ok="yes"></b><b data-x="3" data-y="0"></b>`)
+    const ok = `some(cell(x, y) & <any data-ok="yes" />)`
+    const { b } = compile(HEADER + `behaviour b${XY}) and ${ok} { assert ${ok} }`)
+    for (let i = 0; i < 10; i++) await start(b)
+  })
+
+  test('skips with a reason when nothing matches', async () => {
+    await html(``)
+    const { b } = compile(HEADER + `behaviour b${XY}) {}`)
+    await assert.rejects(start(b), (e) => e instanceof Skip && /nothing on the page matches/.test(e.message))
+  })
+
+  test('skips with the condition that fails when no value passes', async () => {
+    await html(`<b data-x="1" data-y="0"></b>`)
+    const { b } = compile(HEADER + `behaviour b${XY})\n  and some(cell(x, y) & open) {}`, 'f.spec')
+    await assert.rejects(start(b), (e) => e instanceof Skip && /passes its `where`, e\.g\. f\.spec:5: and some/.test(e.message))
+  })
+
+  test('a call at the start adds its where', async () => {
+    await html(`<b data-x="1" data-y="0" data-state="init"></b><b data-x="2" data-y="0" data-state="open"></b>`)
+    const { parent } = compile(HEADER + `behaviour child${XY} & open) {} behaviour parent${XY}) { child(x, y) assert some(cell(x, y) & open) }`)
+    for (let i = 0; i < 10; i++) await start(parent)
+  })
+
+  test('a later call re-checks its where, and not holding after an action fails the parent', async () => {
+    await html(`<button data-x="1" data-y="0" data-state="init" onclick="this.dataset.state = 'flagged'"></button>`)
+    const { parent } = compile(HEADER + `behaviour child${XY} & open) {} behaviour parent${XY}) { click cell(x, y) child(x, y) }`)
+    await assert.rejects(start(parent), failure(/the `where` of child doesn't hold/))
+  })
+})

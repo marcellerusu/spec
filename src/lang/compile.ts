@@ -1,6 +1,5 @@
 // Compiles the spec language (see SPEC.md) into the runtime's data: patterns
-// (PNode), conditions and commands, wrapped as behaviours. The runtime runs
-// them exactly as it runs specs written in TS.
+// (PNode), conditions and commands, wrapped as behaviours and invariants.
 //
 // Every behaviour is also built once at compile time with stand-in values
 // (a "dry run", which also enters every `for` body), so mistakes in names,
@@ -8,8 +7,8 @@
 
 import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
-import { display, varsOf, type Any, type Kind, type PNode, type Value, type Var, type Within } from '../pattern.ts'
-import { behaviour as makeBehaviour, invariant as makeInvariant, isKey, KEYS, type Behaviour, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
+import { display, isVar, varsOf, type Any, type Kind, type PNode, type Range, type Value, type Var } from '../pattern.ts'
+import { isKey, KEYS, type Behaviour, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
 import { SpecSyntaxError } from './lexer.ts'
 import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Param, type Stmt } from './parser.ts'
 
@@ -26,13 +25,12 @@ class EnumVal {
   constructor(readonly type: string, readonly name: string) {}
 }
 type PatVal = { pattern: PNode }
-type Val = number | string | boolean | EnumVal | Var | Any | Within | PatVal
+type Val = number | string | boolean | EnumVal | Var | Any | Range | PatVal
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
-const isVar = (v: unknown): v is Var => isObj(v) && '$var' in v
 const isAny = (v: unknown): v is Any => isObj(v) && '$any' in v
 const isPat = (v: unknown): v is PatVal => isObj(v) && 'pattern' in v
-const isMatcher = (v: unknown): boolean => isObj(v) && '$within' in v
+const isRange = (v: unknown): v is Range => isObj(v) && '$range' in v
 
 type EnumDecl = Decl & { k: 'enum' }
 type PatternDecl = Decl & { k: 'pattern' }
@@ -65,7 +63,7 @@ class Compiler {
   enums = new Map<string, EnumDecl>()
   patterns = new Map<string, PatternDecl>()
   decls = new Map<string, BehaviourDecl>()
-  behaviours = new Map<string, Behaviour<any>>()
+  behaviours = new Map<string, Behaviour>()
   invariants = new Map<string, Invariant>()
   dry = false
 
@@ -129,7 +127,7 @@ class Compiler {
     if (isVar(v)) return `a value read from the page`
     if (isAny(v)) return '_'
     if (isPat(v)) return 'a pattern'
-    if (isMatcher(v)) return 'a matcher'
+    if (isRange(v)) return 'a range'
     return JSON.stringify(v)
   }
 
@@ -182,24 +180,13 @@ class Compiler {
       }
       case 'neg':
       case 'binary': {
-        const num = (x: Expr) => {
-          const v = this.expr(x, vars)
-          if (typeof v === 'number') return v
-          if (isVar(v)) throw new SpecError(`a value read from the page can't be used in an expression: it can't be read back through arithmetic`, e.line)
-          throw new SpecError(`arithmetic needs numbers, got ${this.describe(v)}`, e.line)
-        }
-        if (e.k === 'neg') return -num(e.e)
-        const l = num(e.l)
-        const r = num(e.r)
+        if (e.k === 'neg') return -this.number(e.e, vars, 'arithmetic')
+        const l = this.number(e.l, vars, 'arithmetic')
+        const r = this.number(e.r, vars, 'arithmetic')
         return e.op === '+' ? l + r : e.op === '-' ? l - r : l * r
       }
-      case 'within': {
-        const lo = this.expr(e.lo, vars)
-        const hi = this.expr(e.hi, vars)
-        if (typeof lo !== 'number' || typeof hi !== 'number')
-          throw new SpecError(`within(...) needs numbers, got ${this.describe(typeof lo !== 'number' ? lo : hi)}`, e.line)
-        return { $within: [lo, hi] }
-      }
+      case 'range':
+        return { $range: { lo: this.number(e.lo, vars, 'a range'), hi: this.number(e.hi, vars, 'a range'), inclusive: e.inclusive } }
       case 'call':
         return { pattern: this.call(e.name, e.args, vars, e.line) }
       case 'jsx':
@@ -207,6 +194,14 @@ class Compiler {
       case 'and':
         return { pattern: this.and(e.parts, vars, e.line) }
     }
+  }
+
+  // an operand of arithmetic, or an end of a range
+  number(e: Expr, vars: Map<string, Val>, what: string): number {
+    const v = this.expr(e, vars)
+    if (typeof v === 'number') return v
+    if (isVar(v)) throw new SpecError(`a value read from the page can't be used in an expression: it can't be read back through ${what}`, e.line)
+    throw new SpecError(`${what} needs numbers, got ${this.describe(v)}`, e.line)
   }
 
   pattern(e: Expr, vars: Map<string, Val>): PNode {
@@ -276,7 +271,7 @@ class Compiler {
     if (typeof v === 'number' || typeof v === 'string') return v
     if (typeof v === 'boolean') return String(v)
     if (v instanceof EnumVal) return v.name
-    if (isVar(v) || isAny(v) || isMatcher(v)) return v as Value
+    if (isVar(v) || isAny(v) || isRange(v)) return v
     throw new SpecError(`an attribute value can't be ${this.describe(v)}`, line)
   }
 
@@ -319,29 +314,36 @@ class Compiler {
     return { source: found?.cond, node, scope, cases }
   }
 
-  behaviour(d: BehaviourDecl): Behaviour<any> {
+  behaviour(d: BehaviourDecl): Behaviour {
     const { source, node, scope, cases } = this.candidates(d)
-    return makeBehaviour(
+    return {
+      kind: 'behaviour',
+      name: d.name,
       node,
-      (c) => (source ? this.pattern(source.pattern, scope(c)) : node),
-      (c) => {
+      cases,
+      apply: (c) => (source ? this.pattern(source.pattern, scope(c)) : node),
+      build: (c) => {
         const s = scope(c)
         const guard: Command[] = d.where
           .filter((w) => w !== source)
           .map((w) => ({ kind: 'assume', cond: this.cond(w, s), where: this.where(w.line) }))
         return [...guard, ...this.block(d.body, s)]
       },
-      cases,
-    )
+    }
   }
 
   invariant(d: BehaviourDecl): Invariant {
     this.onlyChecks(d.body)
     const { source, node, scope } = this.candidates(d)
-    return makeInvariant(node, (c) => {
-      const s = scope(c)
-      return { guard: d.where.filter((w) => w !== source).map((w) => this.cond(w, s)), body: this.block(d.body, s) }
-    })
+    return {
+      kind: 'invariant',
+      name: d.name,
+      node,
+      build: (c) => {
+        const s = scope(c)
+        return { guard: d.where.filter((w) => w !== source).map((w) => this.cond(w, s)), body: this.block(d.body, s) }
+      },
+    }
   }
 
   // an invariant only looks at the page, and all of it is checked together

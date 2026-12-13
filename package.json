@@ -2,12 +2,8 @@
   "name": "spec",
   "private": true,
   "type": "module",
-  "exports": {
-    ".": "./src/index.ts",
-    "./jsx-runtime": "./src/jsx-runtime.ts"
-  },
   "scripts": {
-    "test": "tsx --test test/*.test.tsx",
+    "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

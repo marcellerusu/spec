@@ -11,7 +11,7 @@ pattern cell(x: nat, y: nat, state: State, mine: bool) is
   <any data-x={x} data-y={y} data-state={state} data-is-mine={mine} />
 
 pattern around(x: nat, y: nat, state: State, mine: bool) is
-  <any data-x={within(x - 1, x + 1)} data-y={within(y - 1, y + 1)} data-state={state} data-is-mine={mine} />
+  <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} data-state={state} data-is-mine={mine} />
 `
 
 const fails = (body: string, message: RegExp) => assert.throws(() => compile(HEADER + body), message)
@@ -66,7 +66,7 @@ describe('compile errors', () => {
     ))
 
   test('reserved words can\'t be used as names', () => {
-    for (const word of ['within', 'len', 'click', 'hover', 'keypress', 'all', 'in', 'true', 'nat', '_']) {
+    for (const word of ['len', 'click', 'hover', 'keypress', 'all', 'in', 'true', 'nat', '_']) {
       const reserved = new RegExp(`\`${word}\` is a reserved word`)
       fails(`pattern ${word} is <any />`, reserved)
       fails(`enum ${word} { a }`, reserved)
@@ -103,7 +103,25 @@ describe('compile errors', () => {
   test('an attribute can only be written once in a literal', () =>
     fails(`behaviour b() where some(<any data-s="a" data-s="b" />) {}`, /`data-s` is written twice/))
 
-  test('there is no spread', () => fails(`pattern p is <any ...cell(_, _, _, _) />`, /expected an attribute name, found "\."/))
+  test('there is no spread', () => fails(`pattern p is <any ...cell(_, _, _, _) />`, /expected an attribute name, found "\.\."/))
+
+  test('there are no comments', () => {
+    for (const src of ['// why\nenum A { a }', 'enum A { a } // why', 'enum A { a /* why */ }', 'pattern p is <a // why\n/>', 'pattern p is <a>{/* why */}</a>'])
+      assert.throws(() => compile(src), /there are no comments/, src)
+  })
+
+  test('mistakes in ranges', () => {
+    const x = (value: string) => `behaviour b() { assert some(<any data-x={${value}} />) }`
+    fails(x('1..'), /expected a value, found "}"/)
+    fails(x('..4'), /expected a value, found "\.\."/)
+    fails(x('1..2..3'), /expected "}", found "\.\."/)
+    fails(x('1..true'), /a range needs numbers, got true/)
+    fails(x('(1..2)..3'), /a range needs numbers, got a range/)
+    fails(x('(1..2) + 3'), /arithmetic needs numbers, got a range/)
+    fails(`behaviour b() { assert some(cell(x: 1..2, _, _, _)) }`, /`x` is a nat, got a range/)
+    fails(`behaviour b() { assert some(1..2 & <any />) }`, /expected a pattern before &/)
+    fails(`behaviour b() { assert some(1..2) }`, /expected a pattern, got a range/)
+  })
 
   test('keypress needs a known key, and has no target', () => {
     assert.doesNotThrow(() => compile(`behaviour b() { keypress .space keypress .right }`))
@@ -169,6 +187,55 @@ describe('types on the page', () => {
     assert.equal(await check(`assert some(cell(x: 0, y: 0, _, _))`), true)
     assert.equal(await check(`assert some(cell(x: 0, y: 0, state: .open, mine: true))`), true)
     assert.equal(await check(`assert some(cell(x: 0, y: 0, state: .init, _))`), false)
+  })
+})
+
+describe('ranges', () => {
+  const matches = (range: string) => check(`assert some(<any data-x={${range}} />)`)
+
+  test('.. leaves out its end, ..= includes it', async () => {
+    await html(`<b data-x="4"></b>`)
+    assert.equal(await matches('0..4'), false)
+    assert.equal(await matches('0..5'), true)
+    assert.equal(await matches('0..=4'), true)
+    assert.equal(await matches('0..=3'), false)
+    assert.equal(await matches('4..5'), true)
+    assert.equal(await matches('5..9'), false)
+  })
+
+  test('are about numbers, not only integers', async () => {
+    await html(`<b data-x="3.5"></b>`)
+    assert.equal(await matches('0..4'), true)
+    assert.equal(await matches('0..=3'), false)
+    assert.equal(await matches('3.5..4'), true)
+  })
+
+  test('bind looser than arithmetic', async () => {
+    await html(`<b data-x="-1"></b>`)
+    assert.equal(await matches('1 - 2..=1 + 1'), true)
+    assert.equal(await matches('-1..0'), true)
+    assert.equal(await matches('-1 + 1..2 * 2'), false)
+  })
+
+  test('that are empty match nothing', async () => {
+    await html(`<b data-x="3"></b>`)
+    assert.equal(await matches('3..3'), false)
+    assert.equal(await matches('4..0'), false)
+    assert.equal(await matches('3..=3'), true)
+  })
+
+  test('can end in a parameter as it is, also in where', async () => {
+    await html(`<b data-x="1" data-max="1"></b><b data-x="2" data-max="5"></b>`)
+    const { b } = compile(`behaviour b(x: nat) where some(<any data-x={x} />) and some(<any data-max={x + 1..9} />) and none(<any data-x={0..x} />) {
+      assert some(<any data-x={x} data-max="1" />)
+    }`)
+    for (let i = 0; i < 10; i++) await start(b)
+  })
+
+  test('are shown in messages as they are written', async () => {
+    await html('')
+    for (const range of ['2..4', '2..=4'])
+      await assert.rejects(start(compile(`behaviour b() { click <any data-x={${range}} /> }`).b), (e) => e instanceof Failure && e.message.includes(`<any data-x={${range}} />`))
   })
 })
 
@@ -252,7 +319,7 @@ describe('nat is checked while the spec runs', () => {
   test('only if it is reached', async () => {
     await html(cellHtml(0, 0, 'init', 'false'))
     // an earlier condition already rules the value out
-    await start(left(`{ for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where some(<any data-x={within(1, 9)} />) and none(cell(x: a - 1, y, _, _)) {} }`))
+    await start(left(`{ for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where some(<any data-x={1..=9} />) and none(cell(x: a - 1, y, _, _)) {} }`))
     await assert.rejects(start(left(`and some(cell(x, y, state: .open, _)) and none(cell(x: x - 1, y, _, _)) {}`)), Skip)
   })
 
@@ -293,8 +360,8 @@ describe('&', () => {
 
   test('an attribute on both sides has to satisfy both', async () => {
     await html(cellHtml(2, 0, 'init', 'false'))
-    assert.equal(await check(`assert some(cell(_, _, state: .init, _) & <any data-x={within(1, 3)} />)`), true)
-    assert.equal(await check(`assert some(cell(_, _, state: .init, _) & <any data-x={within(3, 5)} />)`), false)
+    assert.equal(await check(`assert some(cell(_, _, state: .init, _) & <any data-x={1..=3} />)`), true)
+    assert.equal(await check(`assert some(cell(_, _, state: .init, _) & <any data-x={3..=5} />)`), false)
     assert.equal(await check(`assert some(cell(_, _, state: .open, _) & <any data-state="init" />)`), false)
     assert.equal(await check(`assert some(<any data-state="init" /> & cell(_, _, state: .open, _))`), false)
   })

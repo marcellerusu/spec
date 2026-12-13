@@ -15,7 +15,7 @@ export type Expr = Pos &
     | { k: 'case'; type?: string; name: string } // .open or State.open
     | { k: 'binary'; op: '+' | '-' | '*'; l: Expr; r: Expr }
     | { k: 'neg'; e: Expr }
-    | { k: 'within'; lo: Expr; hi: Expr }
+    | { k: 'range'; lo: Expr; hi: Expr; inclusive: boolean } // lo..hi or lo..=hi
     | { k: 'call'; name: string; args: Arg[] }
     | { k: 'jsx'; el: Jsx }
     | { k: 'and'; parts: Expr[] } // p & q
@@ -39,7 +39,7 @@ export type Cond = Pos &
 
 export type Stmt = Pos &
   (
-    | { k: 'press'; button: 'click' | 'rightClick' | 'hover'; pattern: Expr }
+    | { k: 'press'; button: 'click' | 'right click' | 'hover'; pattern: Expr }
     | { k: 'keypress'; key: string }
     | { k: 'assert'; conds: Cond[] }
     | { k: 'for'; read: Expr; all: Expr; where: Cond[]; body: Stmt[] } // for read in all(all)
@@ -58,7 +58,7 @@ export type Decl = Pos &
 // Words with a meaning in the language, so nothing can be named after them. Enum cases,
 // tags and attributes can: they're the page's words, and can't be confused with these.
 const KEYWORDS = new Set(
-  ('enum pattern behaviour invariant is where and click right hover keypress assert for pick match in all some none len within ' +
+  ('enum pattern behaviour invariant is where and click right hover keypress assert for pick match in all some none len ' +
     'true false nat bool _').split(' '),
 )
 
@@ -179,7 +179,7 @@ export function parse(src: string): Decl[] {
     if (maybe('click')) return { k: 'press', button: 'click', pattern: expr(), line }
     if (is('right') && is('click', 1)) {
       i += 2
-      return { k: 'press', button: 'rightClick', pattern: expr(), line }
+      return { k: 'press', button: 'right click', pattern: expr(), line }
     }
     if (maybe('hover')) return { k: 'press', button: 'hover', pattern: expr(), line }
     if (maybe('keypress')) {
@@ -235,11 +235,11 @@ export function parse(src: string): Decl[] {
   // `&` binds loosest. Both sides have to be patterns.
   function expr(): Expr {
     const start = i
-    const first = sum()
+    const first = range()
     if (!is('&')) return first
     if (!isPatternLike(first)) err(`expected a pattern before &`, toks[start])
     const parts = [first]
-    while (maybe('&')) parts.push(patternOnly(sum))
+    while (maybe('&')) parts.push(patternOnly(range))
     return { k: 'and', parts, line: first.line }
   }
 
@@ -250,6 +250,13 @@ export function parse(src: string): Decl[] {
     const e = parse()
     if (!isPatternLike(e)) err(`expected a pattern, found ${show(t)}`, t)
     return e
+  }
+
+  // binds looser than arithmetic, and doesn't chain
+  function range(): Expr {
+    const lo = sum()
+    const op = maybe('..=') ?? maybe('..')
+    return op ? { k: 'range', lo, hi: sum(), inclusive: op.v === '..=', line: lo.line } : lo
   }
 
   function sum(): Expr {
@@ -290,14 +297,6 @@ export function parse(src: string): Decl[] {
       const name = t.v as string
       if (name === '_') return { k: 'any', line }
       if (name === 'true' || name === 'false') return { k: 'bool', v: name === 'true', line }
-      if (name === 'within') {
-        eat('(')
-        const lo = expr()
-        eat(',')
-        const hi = expr()
-        eat(')')
-        return { k: 'within', lo, hi, line }
-      }
       if (KEYWORDS.has(name)) err(`expected a value, found the reserved word \`${name}\``, t)
       if (maybe('(')) return { k: 'call', name, args: list(')', arg), line }
       if (maybe('.')) return { k: 'case', type: name, name: ident('an enum case'), line }

@@ -1,6 +1,7 @@
 import { availableParallelism } from 'node:os'
 import { chromium, selectors, type Page } from 'playwright'
-import { ENGINE, Failure, Skip, Violation, isBehaviour, isInvariant, nameOf, newRun, start, withPage, type Behaviour, type Invariant, type Run, type Where } from './runtime.ts'
+import { ENGINE, Failure, Skip, Violation, nameOf, newRun, start, withPage, type Behaviour, type Invariant, type Run, type Where } from './runtime.ts'
+import type { Module } from './lang/compile.ts'
 
 export type FailureReport = {
   message: string
@@ -35,24 +36,22 @@ let registered = false
  * Runs are independent, so up to `concurrency` of them go at once, each on its own page.
  */
 export async function run(
-  module: Record<string, unknown>,
+  module: Module,
   url: string,
   { runs = 20, concurrency = Math.min(8, availableParallelism()) } = {},
 ): Promise<Result[]> {
   if (!registered) await selectors.register('spec', { content: ENGINE })
   registered = true
 
-  const behaviours = Object.entries(module).filter((e): e is [string, Behaviour<unknown>] => isBehaviour(e[1]))
-  for (const [name, b] of behaviours) b.specName = name
-
-  const invariants = Object.entries(module).filter((e): e is [string, Invariant] => isInvariant(e[1]))
-  for (const [name, inv] of invariants) inv.specName = name
+  const decls: (Behaviour | Invariant)[] = Object.values(module)
+  const behaviours = decls.filter((d) => d.kind === 'behaviour')
+  const invariants = decls.filter((d) => d.kind === 'invariant')
 
   const empty = (kind: Result['kind'], name: string): Result =>
     ({ kind, name, passed: 0, skipped: 0, failed: 0, stopped: 0, failures: [], skips: [], calledBy: [] })
-  const variants = behaviours.flatMap(([, behaviour]) => behaviour.cases.map((inputs) => ({ behaviour, inputs })))
+  const variants = behaviours.flatMap((behaviour) => behaviour.cases.map((inputs) => ({ behaviour, inputs })))
   const results = variants.map(({ behaviour, inputs }) => empty('behaviour', nameOf(behaviour, inputs)))
-  const held = new Map(invariants.map(([name, inv]) => [inv, empty('invariant', name)]))
+  const held = new Map(invariants.map((inv) => [inv, empty('invariant', inv.name)]))
   const jobs = variants.flatMap((_, b) => Array.from({ length: runs }, () => b))
 
   const browser = await chromium.launch()
@@ -81,7 +80,7 @@ export async function run(
   return [...results, ...held.values()]
 }
 
-const outcome = (page: Page, { behaviour, inputs }: { behaviour: Behaviour<unknown>; inputs: Record<string, string> }, run: Run): Promise<unknown> =>
+const outcome = (page: Page, { behaviour, inputs }: { behaviour: Behaviour; inputs: Record<string, string> }, run: Run): Promise<unknown> =>
   withPage(page, () => start(behaviour, run, inputs)).then(
     () => undefined,
     (e) => e,
@@ -108,8 +107,7 @@ function record(result: Result, e: unknown, pageErrors: string[]) {
 
 function recordCalls(results: Result[], run: Run) {
   for (const { caller, name, ok } of run.calls) {
-    const result = results.find((r) => r.name === name)
-    if (!result) continue // not exported, so it has no line in the report
+    const result = results.find((r) => r.name === name)!
     let by = result.calledBy.find((c) => c.name === caller)
     if (!by) result.calledBy.push((by = { name: caller, passed: 0, failed: 0 }))
     if (ok) by.passed++

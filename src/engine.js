@@ -11,8 +11,7 @@
     if (kind === 'num') return NUM.test(s) ? Number(s) : undefined
     if (kind === 'nat') return NUM.test(s) && Number.isInteger(Number(s)) && Number(s) >= 0 ? Number(s) : undefined
     if (kind === 'bool') return s === 'true' ? true : s === 'false' ? false : undefined
-    if (kind === 'enum') return cases.includes(s) ? s : undefined
-    return s
+    return cases.includes(s) ? s : undefined // enum
   }
 
   const quote = (s) => '"' + s.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ') + '"'
@@ -45,9 +44,10 @@
       const actual = el.getAttribute(name)
       if (typeof value === 'number') {
         if (parse('num', actual) !== value) return []
-      } else if ('$within' in value) {
+      } else if ('$range' in value) {
+        const { lo, hi, inclusive } = value.$range
         const n = parse('num', actual)
-        if (n === undefined || n < value.$within[0] || n > value.$within[1]) return []
+        if (n === undefined || n < lo || (inclusive ? n > hi : n >= hi)) return []
       } else if ('$any' in value) {
         if (parse(value.$any, actual, value.cases) === undefined) return []
       } else {

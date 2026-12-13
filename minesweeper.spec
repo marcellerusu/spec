@@ -4,11 +4,9 @@ enum Input { mouse, spacebar }
 
 enum Level { beginner, intermediate, expert }
 
-// what the current board was built with
 pattern board(width: nat, height: nat, mines: nat) is
   <any data-width={width} data-height={height} data-mines={mines} />
 
-// clicking one starts a new game
 pattern level_button(level: Level) is
   <button data-level={level} />
 
@@ -17,7 +15,7 @@ pattern cell(x: nat, y: nat, state: State, mine: bool) is
 
 pattern around(x: nat, y: nat, state: State, mine: bool) is
   cell(_, _, state, mine)
-    & <any data-x={within(x - 1, x + 1)} data-y={within(y - 1, y + 1)} />
+    & <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} />
 
 behaviour open(x: nat, y: nat)
   where some(cell(x, y, state: .init, _))
