@@ -9,8 +9,6 @@
   "scripts": {
     "test": "tsx --test test/*.test.tsx",
     "typecheck": "tsc --noEmit",
-    "minesweeper": "tsx src/cli.ts minesweeper.tsx minesweeper.html",
-    "minesweeper:broken": "tsx src/cli.ts minesweeper.tsx minesweeper.broken.html",
     "minesweeper:spec": "tsx src/cli.ts minesweeper.spec minesweeper.html",
     "minesweeper:spec:broken": "tsx src/cli.ts minesweeper.spec minesweeper.broken.html"
   },

@@ -14,8 +14,7 @@ behaviour expand(x: nat, y: nat)
   click cell(x, y, _, _)
   assert some(cell(x, y, state: .open, _))
 
-  opened := all(cell(_, _, state: .open, _))
-  for cell(x: x1, y: y1, _, _) in opened
+  for cell(x: x1, y: y1, _, _) in all(cell(_, _, state: .open, _))
     where none(around(x: x1, y: y1, _, mine: true))
   {
     assert none(around(x: x1, y: y1, state: .init, _))
