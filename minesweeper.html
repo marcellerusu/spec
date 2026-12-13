@@ -1,68 +1,102 @@
 <!doctype html>
-<!-- Stand-in for an LLM-generated app. All state lives in data-* attributes. -->
-<html>
+<!-- Implements minesweeper.spec. All game state lives in the cells' data-* attributes. -->
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>Minesweeper</title>
     <style>
-      #board { display: grid; grid-template-columns: repeat(10, 28px); gap: 2px; }
-      button { width: 28px; height: 28px; padding: 0; font: 14px monospace; }
-      [data-state="open"] { background: #ddd; border: 1px solid #bbb; }
-      [data-state="open"][data-is-mine="true"] { background: #e55; }
+      body { font: 14px system-ui, sans-serif; margin: 24px; }
+      header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+      #board { display: grid; gap: 2px; width: max-content; user-select: none; }
+      #board button { width: 30px; height: 30px; padding: 0; font: bold 14px monospace; border: 1px solid #999; border-radius: 3px; background: #c8d0d8; color: #222; }
+      #board [data-state="init"]:hover { background: #d8e0e8; }
+      #board [data-state="flagged"]::before { content: "⚑"; color: #c22; }
+      #board [data-state="open"] { background: #f2f2f2; border-color: #ddd; }
+      #board [data-state="open"][data-is-mine="true"] { background: #e55; }
+      #board [data-state="open"][data-is-mine="true"]::before { content: "✱"; }
     </style>
   </head>
   <body>
+    <header>
+      <button id="new">New game</button>
+      <span id="status" role="status"></span>
+    </header>
     <div id="board"></div>
     <script>
       const SIZE = 10
       const MINES = 10
       const board = document.getElementById('board')
+      const status = document.getElementById('status')
+      board.style.gridTemplateColumns = `repeat(${SIZE}, max-content)`
 
-      const mines = new Set()
-      while (mines.size < MINES) mines.add(Math.floor(Math.random() * SIZE * SIZE))
+      const isMine = (cell) => cell.dataset.isMine === 'true'
+      const count = (selector) => board.querySelectorAll(selector).length
 
-      for (let y = 0; y < SIZE; y++)
-        for (let x = 0; x < SIZE; x++) {
-          const b = document.createElement('button')
-          b.dataset.x = x
-          b.dataset.y = y
-          b.dataset.state = 'init'
-          b.dataset.isMine = mines.has(y * SIZE + x)
-          board.append(b)
-        }
-
-      const at = (x, y) => board.querySelector(`[data-x="${x}"][data-y="${y}"]`)
-      const neighbours = (x, y) => {
-        const out = []
-        for (let dx = -1; dx <= 1; dx++)
-          for (let dy = -1; dy <= 1; dy++) {
-            const n = (dx || dy) && at(x + dx, y + dy)
-            if (n) out.push(n)
-          }
-        return out
+      function newGame() {
+        const mines = new Set()
+        while (mines.size < MINES) mines.add(Math.floor(Math.random() * SIZE * SIZE))
+        board.replaceChildren(
+          ...Array.from({ length: SIZE * SIZE }, (_, i) => {
+            const cell = document.createElement('button')
+            cell.dataset.x = i % SIZE
+            cell.dataset.y = Math.floor(i / SIZE)
+            cell.dataset.state = 'init'
+            cell.dataset.isMine = mines.has(i)
+            return cell
+          }),
+        )
+        updateStatus()
       }
 
-      function reveal(cell) {
-        if (cell.dataset.state === 'open') return
-        cell.dataset.state = 'open'
-        if (cell.dataset.isMine === 'true') return (cell.textContent = '*')
-        const x = Number(cell.dataset.x), y = Number(cell.dataset.y)
-        const count = neighbours(x, y).filter((n) => n.dataset.isMine === 'true').length
-        cell.textContent = count || ''
-        if (count === 0) neighbours(x, y).forEach(reveal)
+      function neighbours(cell) {
+        const x = Number(cell.dataset.x)
+        const y = Number(cell.dataset.y)
+        return [...board.children].filter(
+          (c) => c !== cell && Math.abs(c.dataset.x - x) <= 1 && Math.abs(c.dataset.y - y) <= 1,
+        )
+      }
+
+      // Opens a cell, spreading outwards from cells with no mines around them.
+      // The spread opens flagged cells too: they're known to be safe, and unflagging
+      // one later would otherwise leave an unopened cell next to an open empty one.
+      function open(start) {
+        const queue = [start]
+        while (queue.length) {
+          const cell = queue.pop()
+          if (cell.dataset.state === 'open') continue
+          cell.dataset.state = 'open'
+          if (isMine(cell)) continue
+          const around = neighbours(cell)
+          const mines = around.filter(isMine).length
+          if (mines) cell.textContent = mines
+          else queue.push(...around)
+        }
+      }
+
+      // The board stays playable after a win or loss: the spec has no "game over" state.
+      function updateStatus() {
+        if (count('[data-state="open"][data-is-mine="true"]')) status.textContent = 'Boom! You hit a mine.'
+        else if (!count('[data-is-mine="false"]:not([data-state="open"])')) status.textContent = 'You win!'
+        else status.textContent = `Mines left: ${MINES - count('[data-state="flagged"]')}`
       }
 
       board.addEventListener('click', (e) => {
-        if (e.target.matches('[data-x]') && e.target.dataset.state === 'init') reveal(e.target)
+        const cell = e.target.closest('[data-state="init"]')
+        if (!cell) return
+        open(cell)
+        updateStatus()
       })
 
       board.addEventListener('contextmenu', (e) => {
-        if (!e.target.matches('[data-x]')) return
         e.preventDefault()
-        const s = e.target.dataset.state
-        if (s === 'init') e.target.dataset.state = 'flagged'
-        else if (s === 'flagged') e.target.dataset.state = 'init'
+        const cell = e.target.closest('[data-state]')
+        if (!cell || cell.dataset.state === 'open') return
+        cell.dataset.state = cell.dataset.state === 'init' ? 'flagged' : 'init'
+        updateStatus()
       })
+
+      document.getElementById('new').addEventListener('click', newGame)
+      newGame()
     </script>
   </body>
 </html>

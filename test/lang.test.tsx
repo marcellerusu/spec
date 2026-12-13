@@ -75,6 +75,20 @@ describe('compile errors', () => {
       /`cells` was read before an action/,
     ))
 
+  test('& needs patterns that can match one element', () => {
+    fails(`behaviour b() where some(<button /> & <div />) {}`, /can't be both <button> and <div>/)
+    assert.doesNotThrow(() => compile(`behaviour b() where some(<button /> & <any /> & <button />) {}`))
+    fails(`behaviour b() where some(<any /> & 3) {}`, /expected a pattern, found "3"/)
+    fails(`behaviour b() where some(3 & <any />) {}`, /expected a pattern before &/)
+    fails(`behaviour b(x: nat) where some(<any data-x={x} />) and some(<any /> & x) {}`, /expected a pattern, got/)
+    fails(`pattern p is 3`, /expected a pattern, found "3"/)
+  })
+
+  test('an attribute can only be written once in a literal', () =>
+    fails(`behaviour b() where some(<any data-s="a" data-s="b" />) {}`, /`data-s` is written twice/))
+
+  test('there is no spread', () => fails(`pattern p is <any ...cell(_, _, _, _) />`, /expected an attribute name, found "\."/))
+
   test('syntax errors give a line', () => assert.throws(() => compile('pattern p is <any', 'f.spec'), /^Error: f\.spec:1:/))
 })
 
@@ -133,10 +147,54 @@ describe('types on the page', () => {
     assert.equal(await check(`assert some(<any data-s={["a", "b"]} />)`), true)
   })
 
-  test('spread: the later attribute wins', async () => {
-    await html(cellHtml(0, 0, 'init', 'false'))
-    assert.equal(await check(`assert some(<any ...cell(x: 0, y: 0, state: .open, _) data-state="init" />)`), true)
-    assert.equal(await check(`assert some(<any data-state="init" ...cell(x: 0, y: 0, state: .open, _) />)`), false)
+})
+
+describe('&', () => {
+  const ab = `
+    pattern a is <any><span /></any>
+    pattern b is a & <div><div /></div>
+  `
+  const matchesB = async (body: string) => {
+    await html(body)
+    const { t } = compile(ab + `behaviour t() { assert some(b) }`)
+    return start(t).then(
+      () => true,
+      (e) => {
+        if (e instanceof Failure) return false
+        throw e
+      },
+    )
+  }
+
+  test('children of both sides are required, in any order', async () => {
+    assert.equal(await matchesB(`<div><span></span><div></div></div>`), true)
+    assert.equal(await matchesB(`<div><div></div><span></span></div>`), true)
+    assert.equal(await matchesB(`<div><div></div></div>`), false)
+    assert.equal(await matchesB(`<div><span></span></div>`), false)
+  })
+
+  test('the tag of either side is required', async () => {
+    assert.equal(await matchesB(`<p><span></span><object><div></div></object></p>`), false)
+  })
+
+  test('an attribute on both sides has to satisfy both', async () => {
+    await html(cellHtml(2, 0, 'init', 'false'))
+    assert.equal(await check(`assert some(cell(_, _, state: .init, _) & <any data-x={within(1, 3)} />)`), true)
+    assert.equal(await check(`assert some(cell(_, _, state: .init, _) & <any data-x={within(3, 5)} />)`), false)
+    assert.equal(await check(`assert some(cell(_, _, state: .open, _) & <any data-state="init" />)`), false)
+    assert.equal(await check(`assert some(<any data-state="init" /> & cell(_, _, state: .open, _))`), false)
+  })
+
+  test('parameters are read from the page through &', async () => {
+    await html(cellHtml(2, 7, 'init', 'false') + `<b data-x="4" data-y="4"></b>`)
+    const { t } = compile(
+      HEADER +
+        `pattern at(x: nat, y: nat) is <any data-x={x} /> & <any data-y={y} />
+         behaviour t(x: nat, y: nat) where some(at(x, y) & cell(_, _, state: .init, _)) {
+           assert some(cell(x: 2, y: 7, _, _) & at(x, y))
+         }`,
+    )
+    for (let i = 0; i < 10; i++) await start(t)
   })
 })
 

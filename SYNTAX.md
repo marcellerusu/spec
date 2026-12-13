@@ -17,16 +17,12 @@ in a place you can see.
 ```
 enum State { init, open, flagged }
 
-pattern cell_base(state: State, mine: bool) is
-  <any data-state={state} data-is-mine={mine} />
-
 pattern cell(x: nat, y: nat, state: State, mine: bool) is
-  <any ...cell_base(state, mine) data-x={x} data-y={y} />
+  <any data-x={x} data-y={y} data-state={state} data-is-mine={mine} />
 
 pattern around(x: nat, y: nat, state: State, mine: bool) is
-  <any ...cell_base(state, mine)
-       data-x={within(x - 1, x + 1)}
-       data-y={within(y - 1, y + 1)} />
+  cell(_, _, state, mine)
+    & <any data-x={within(x - 1, x + 1)} data-y={within(y - 1, y + 1)} />
 
 behaviour expand(x: nat, y: nat)
   where some(cell(x, y, state: .init, _))
@@ -109,28 +105,52 @@ A JSX-like literal is **data**: a description of one element.
   - `[a, b, c]`: a list, meaning **one of** `a`, `b` or `c`. It is not a range.
 - Matchers only appear as attribute values. They are never passed as arguments
   to a pattern, so a `nat` parameter always holds a `nat`.
-- **Spread:** `...p` copies the attributes of the literal `p` into this one,
-  like JSX prop spread. The tag and children come from the outer literal.
-  **If an attribute appears twice, the later one wins**, the same as JS spread:
-  `<any ...cell_base(.open, _) data-state="init" />` matches `init` only.
+- Writing the same attribute twice in one literal is an error.
 
 ## Patterns
 
 `pattern` declares a **pattern constructor**: a function from typed parameters
-to a literal.
+to a pattern.
 
 ```
-pattern name(param: type, ...) is <literal>
+pattern name(param: type, ...) is <pattern>
 ```
 
-- A pattern with no parameters is a constant literal. A pattern whose
+- The body is a literal, a call to another pattern, or several of those joined
+  with `&`.
+- A pattern with no parameters is a constant. A pattern whose
   parameters feed expressions (`x - 1`) is the same kind of thing. There's no
   separate "computed pattern".
-- Patterns compose by spreading one constructor's result into another literal:
-  `<any ...cell_base(state, mine) data-x={x} />`.
 - There are no default values for parameters.
 - Rest parameters are out of scope. A pattern that forwards parameters to
   another one lists them again.
+
+### Combining patterns: `&`
+
+`p & q` matches **one element that matches both** `p` and `q`, like an
+intersection type in TypeScript. It's the same as `and(p, q)` in `SEMANTICS.md`.
+
+```
+pattern a is <any><span /></any>
+pattern b is a & <div><div /></div>
+```
+
+`b` is a `div` with a `span` and a `div` somewhere inside it, in any order.
+
+- **It only adds constraints.** Anything that matches `p & q` also matches `p`.
+  Attributes, tags and children from both sides all have to hold.
+- **The same attribute on both sides has to satisfy both.**
+  `cell(_, _, state, mine) & <any data-x={within(1, 3)} />` narrows `data-x`.
+  `<any data-s="a" /> & <any data-s="b" />` never matches. This isn't reported
+  as an error, so `none(...)` of it always passes.
+- **Two different tags** (`<button /> & <div />`) are a compile error. `<any>`
+  goes with every tag.
+- **One element can satisfy several children.** `<any><b /></any> & <any><b /></any>`
+  needs only one `b`.
+- It works wherever a pattern does: `click p & q`, `some(p & q)`, `all(p & q)`.
+  The pattern after `for` is the exception: it has to be a single call.
+- **There's no spread or override.** To vary part of a pattern, make that part a
+  parameter.
 
 ### Calling a pattern
 

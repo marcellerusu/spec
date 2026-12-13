@@ -13,8 +13,8 @@ export class SpecSyntaxError extends Error {
   }
 }
 
-// longest first, so `...` wins over `.` and `:=` over `:`
-const PUNCT = ['...', ':=', '/>', '</', '(', ')', '{', '}', '[', ']', '<', '>', ',', ':', '.', '=', '+', '-', '/']
+// longest first, so `:=` wins over `:`
+const PUNCT = [':=', '/>', '</', '(', ')', '{', '}', '[', ']', '<', '>', ',', ':', '.', '=', '+', '-', '/', '&']
 
 export function lex(src: string): Token[] {
   const out: Token[] = []

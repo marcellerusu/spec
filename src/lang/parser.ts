@@ -19,13 +19,14 @@ export type Expr = Pos &
     | { k: 'list'; items: Expr[] }
     | { k: 'call'; name: string; args: Arg[] }
     | { k: 'jsx'; el: Jsx }
+    | { k: 'and'; parts: Expr[] } // p & q
   )
 
 export type Arg = Pos & { label?: string; value: Expr }
 
 export type Jsx = Pos & {
   tag: string
-  attrs: ({ k: 'attr'; name: string; value: Expr } | { k: 'spread'; value: Expr })[]
+  attrs: (Pos & { name: string; value: Expr })[]
   children: Jsx[]
 }
 
@@ -46,7 +47,7 @@ export type Stmt = Pos &
 export type Decl = Pos &
   (
     | { k: 'enum'; name: string; cases: string[] }
-    | { k: 'pattern'; name: string; params: Param[]; body: Jsx }
+    | { k: 'pattern'; name: string; params: Param[]; body: Expr }
     | { k: 'behaviour'; name: string; params: Param[]; where: Cond[]; body: Stmt[] }
   )
 
@@ -96,7 +97,7 @@ export function parse(src: string): Decl[] {
       const name = ident('a pattern name')
       const ps = maybe('(') ? list(')', param) : []
       eat('is')
-      return { k: 'pattern', name, params: ps, body: jsx(), line }
+      return { k: 'pattern', name, params: ps, body: patternOnly(expr), line }
     }
     if (maybe('behaviour')) {
       const name = ident('a behaviour name')
@@ -190,7 +191,27 @@ export function parse(src: string): Decl[] {
     return { value: expr(), line }
   }
 
+  // `&` binds loosest. Both sides have to be patterns.
   function expr(): Expr {
+    const start = i
+    const first = sum()
+    if (!is('&')) return first
+    if (!isPatternLike(first)) err(`expected a pattern before &`, toks[start])
+    const parts = [first]
+    while (maybe('&')) parts.push(patternOnly(sum))
+    return { k: 'and', parts, line: first.line }
+  }
+
+  // a name may still turn out not to be a pattern: compile.ts checks that
+  const isPatternLike = (e: Expr) => e.k === 'jsx' || e.k === 'call' || e.k === 'name' || e.k === 'and'
+  function patternOnly(parse: () => Expr): Expr {
+    const t = peek()
+    const e = parse()
+    if (!isPatternLike(e)) err(`expected a pattern, found ${show(t)}`, t)
+    return e
+  }
+
+  function sum(): Expr {
     let l = unary()
     while (is('+') || is('-')) {
       const op = toks[i++].v as '+' | '-'
@@ -256,10 +277,6 @@ export function parse(src: string): Decl[] {
     const tag = ident('a tag name')
     const attrs: Jsx['attrs'] = []
     while (!is('/>') && !is('>')) {
-      if (maybe('...')) {
-        attrs.push({ k: 'spread', value: primary() })
-        continue
-      }
       const vline = peek().line
       const name = attrName()
       eat('=')
@@ -270,7 +287,7 @@ export function parse(src: string): Decl[] {
         value = expr()
         eat('}')
       }
-      attrs.push({ k: 'attr', name, value })
+      attrs.push({ name, value, line: vline })
     }
     const children: Jsx[] = []
     if (maybe('>')) {

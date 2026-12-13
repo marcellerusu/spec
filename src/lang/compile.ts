@@ -159,7 +159,7 @@ class Compiler {
         const v = vars.get(e.name)
         if (v !== undefined) return v
         const p = this.patterns.get(e.name)
-        if (p && !p.params.length) return { pattern: this.jsx(p.body, new Map()) }
+        if (p && !p.params.length) return { pattern: this.pattern(p.body, new Map()) }
         if (p) throw new SpecError(`pattern \`${e.name}\` takes arguments: ${e.name}(${p.params.map((p) => p.name).join(', ')})`, e.line)
         throw new SpecError(`unknown name \`${e.name}\``, e.line)
       }
@@ -203,6 +203,8 @@ class Compiler {
         return { pattern: this.call(e.name, e.args, vars, e.line) }
       case 'jsx':
         return { pattern: this.jsx(e.el, vars) }
+      case 'and':
+        return { pattern: this.and(e.parts, vars, e.line) }
     }
   }
 
@@ -238,18 +240,21 @@ class Compiler {
       this.check(v, p, a.line, name)
       inner.set(p.name, v)
     }
-    return this.jsx(d.body, inner)
+    return this.pattern(d.body, inner)
+  }
+
+  // one element that matches every part: all their constraints are kept
+  and(parts: Expr[], vars: Map<string, Val>, line: number): PNode {
+    const nodes = parts.map((p) => this.pattern(p, vars))
+    const tags = [...new Set(nodes.flatMap((n) => n.tags))]
+    if (tags.length > 1) throw new SpecError(`this can never match: one element can't be both ${tags.map((t) => `<${t}>`).join(' and ')}`, line)
+    return { tags, attrs: nodes.flatMap((n) => n.attrs), children: nodes.flatMap((n) => n.children) }
   }
 
   jsx(el: Jsx, vars: Map<string, Val>): PNode {
     const attrs = new Map<string, Value>()
     for (const a of el.attrs) {
-      if (a.k === 'spread') {
-        // later attributes win, as in JS spread
-        for (const [k, v] of this.pattern(a.value, vars).attrs) attrs.delete(k), attrs.set(k, v)
-        continue
-      }
-      attrs.delete(a.name)
+      if (attrs.has(a.name)) throw new SpecError(`attribute \`${a.name}\` is written twice`, a.line)
       attrs.set(a.name, this.attr(this.expr(a.value, vars), a.value.line))
     }
     return { tags: el.tag === 'any' ? [] : [el.tag], attrs: [...attrs], children: el.children.map((c) => this.jsx(c, vars)) }
