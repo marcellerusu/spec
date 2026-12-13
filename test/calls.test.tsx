@@ -44,7 +44,7 @@ describe('called behaviours', () => {
   test('fail the caller when their where does not hold after an action', async () => {
     const results = await run(spec('some(cell(x, y, _, _))'), url(''), { runs: 2 })
     assert.match(report(results), /\? child/)
-    assert.match(report(results), /✗ parent: 0 passed, 0 skipped, 2 failed\n    assume failed in child/)
+    assert.match(report(results), /✗ parent: 0 passed, 0 skipped, 2 failed\n    the `where` of child doesn't hold/)
   })
 })
 
@@ -82,7 +82,9 @@ describe('invariants', () => {
   })
 
   test('a failure after an action is reported under the invariant, not the behaviour', async () => {
-    const results = await run(spec, url(`${OPENS}; this.after(this.cloneNode(true))`), { runs: 2 })
+    // the report keeps the first failure's trail: one page at a time, parent first, makes that parent's
+    const parentFirst = { parent: spec.parent, ...spec }
+    const results = await run(parentFirst, url(`${OPENS}; this.after(this.cloneNode(true))`), { runs: 2, concurrency: 1 })
     assert.deepEqual([get(results, 'open').failed, get(results, 'open').stopped, get(results, 'open').calledBy], [0, 2, []])
     assert.equal(get(results, 'unique').failed, 4)
     assert.match(report(results), /✗ unique \(invariant\): 6 checks passed, 4 failed\n    assert failed after click in open \(.*click cell\(x, y, _, _\)\)/)

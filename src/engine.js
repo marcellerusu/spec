@@ -50,9 +50,6 @@
         if (n === undefined || n < value.$within[0] || n > value.$within[1]) return []
       } else if ('$any' in value) {
         if (parse(value.$any, actual, value.cases) === undefined) return []
-      } else if ('$oneOf' in value) {
-        const n = parse('num', actual)
-        if (!value.$oneOf.some((o) => (typeof o === 'number' ? n === o : actual === o))) return []
       } else {
         const v = parse(value.kind, actual, value.cases)
         if (v === undefined) return []

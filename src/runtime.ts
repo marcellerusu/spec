@@ -311,7 +311,7 @@ async function choose(b: Behaviour<any>): Promise<unknown> {
   })
   if (!enabled.length) {
     const [worst] = [...failing].sort((a, b) => b[1] - a[1])[0]
-    throw new Skip(`no match for ${display(b.node)} passes its assumes, e.g. ${worst}`)
+    throw new Skip(`no match for ${display(b.node)} passes its \`where\`, e.g. ${worst}`)
   }
   return enabled[Math.floor(Math.random() * enabled.length)]
 }
@@ -324,7 +324,7 @@ async function enter(b: Behaviour<any>, c: unknown, checked: boolean, where?: Wh
     const bad = (await holds(guard.map((g) => g.cond))).indexOf(false)
     if (bad >= 0) {
       passes(guard[bad].cond, false)
-      const why = `assume failed in ${b.specName}: ${describe(guard[bad])}`
+      const why = `the \`where\` of ${b.specName} doesn't hold: ${describe(guard[bad])}`
       // before any action it's only a bad pick; after one, the page isn't in the state the spec led it to
       throw current().acted ? new Failure(why, where) : new Skip(why)
     }

@@ -16,11 +16,9 @@ export type Var = { $var: string; kind: Kind; cases?: string[] }
 export type Within = { $within: [number, number] }
 /** `_`: any value of the type, which must be present and valid, and isn't read back. */
 export type Any = { $any: Kind; cases?: string[] }
-/** `[a, b]`: equal to one of the values. */
-export type OneOf = { $oneOf: (string | number)[] }
 /** The attribute is there, whatever its value. */
 export type Present = { $present: true }
-export type Value = string | number | Var | Within | Any | OneOf | Present
+export type Value = string | number | Var | Within | Any | Present
 export type PNode = { tags: string[]; attrs: [string, Value][]; texts: string[]; children: PNode[] }
 
 const IS = Symbol.for('spec.pattern')
@@ -154,7 +152,6 @@ const fmt = (v: Exclude<Value, Present>): string =>
   : typeof v === 'number' ? `{${v}}`
   : isVar(v) ? `{${v.$var}}`
   : '$any' in v ? '{_}'
-  : '$oneOf' in v ? `{[${v.$oneOf.map((x) => JSON.stringify(x)).join(', ')}]}`
   : `{within(${v.$within[0]}, ${v.$within[1]})}`
 
 export function display(node: PNode): string {

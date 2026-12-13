@@ -117,7 +117,6 @@ A JSX-like literal is **data**: a description of one element.
 - **An attribute value is a value or a matcher:**
   - a value: `"open"`, `3`, `x`, `x - 1`.
   - `within(a, b)`: any number from `a` to `b`, inclusive.
-  - `[a, b, c]`: a list, meaning **one of** `a`, `b` or `c`. It is not a range.
 - Matchers only appear as attribute values. They are never passed as arguments
   to a pattern, so a `nat` parameter always holds a `nat`.
 - Writing the same attribute twice in one literal is an error.
@@ -290,7 +289,7 @@ pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
 - `none(p)`: no element matches `p`. This is the way to say "all":
   "every neighbour is open" is written as "no neighbour is not open".
   - There's no "not" yet, so "not open" has to list the other cases:
-    `none(around(x, y, _, _) & <any data-state={[State.init, State.flagged]} />)`.
+    `none(around(x, y, state: .init, _)) and none(around(x, y, state: .flagged, _))`.
     A case added to the enum later has to be added here too.
 - `cond and cond`.
 - `len(p) == len(q)`, `len(p) == 3`: how many elements match. `len` goes on the

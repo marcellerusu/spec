@@ -228,7 +228,7 @@ describe('pre', () => {
 
   test('skips with the failing assume when no value passes', async () => {
     await html(`<b data-x="1" data-y="0"></b>`)
-    await assert.rejects(start(pre(cell, (c) => [assume(some(and(cell(c), ok)))])), (e) => e instanceof Skip && /passes its assumes.*engine\.test\.tsx/.test(e.message))
+    await assert.rejects(start(pre(cell, (c) => [assume(some(and(cell(c), ok)))])), (e) => e instanceof Skip && /passes its `where`.*engine\.test\.tsx/.test(e.message))
   })
 
   test('an assume after another command is an error', async () => {
@@ -254,7 +254,7 @@ describe('pre', () => {
     await html(`<button data-x="1" data-y="0" data-state="init" onclick="this.dataset.state = 'flagged'"></button>`)
     const child = pre(and(cell, open), () => [])
     const parent = pre(cell, (c) => [click(cell(c)), child(c)])
-    await assert.rejects(start(parent), (e) => e instanceof Failure && /assume failed in/.test(e.message))
+    await assert.rejects(start(parent), (e) => e instanceof Failure && /the `where` of .* doesn't hold/.test(e.message))
   })
 })
 

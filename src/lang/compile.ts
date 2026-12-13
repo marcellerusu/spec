@@ -8,7 +8,7 @@
 
 import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
-import { display, varsOf, type Any, type Kind, type OneOf, type PNode, type Value, type Var, type Within } from '../pattern.ts'
+import { display, varsOf, type Any, type Kind, type PNode, type Value, type Var, type Within } from '../pattern.ts'
 import { behaviour as makeBehaviour, invariant as makeInvariant, type Behaviour, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
 import { SpecSyntaxError } from './lexer.ts'
 import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Param, type Stmt } from './parser.ts'
@@ -26,13 +26,13 @@ class EnumVal {
   constructor(readonly type: string, readonly name: string) {}
 }
 type PatVal = { pattern: PNode }
-type Val = number | string | boolean | EnumVal | Var | Any | Within | OneOf | PatVal
+type Val = number | string | boolean | EnumVal | Var | Any | Within | PatVal
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 const isVar = (v: unknown): v is Var => isObj(v) && '$var' in v
 const isAny = (v: unknown): v is Any => isObj(v) && '$any' in v
 const isPat = (v: unknown): v is PatVal => isObj(v) && 'pattern' in v
-const isMatcher = (v: unknown): boolean => isObj(v) && ('$within' in v || '$oneOf' in v)
+const isMatcher = (v: unknown): boolean => isObj(v) && '$within' in v
 
 type EnumDecl = Decl & { k: 'enum' }
 type PatternDecl = Decl & { k: 'pattern' }
@@ -198,16 +198,6 @@ class Compiler {
           throw new SpecError(`within(...) needs numbers, got ${this.describe(typeof lo !== 'number' ? lo : hi)}`, e.line)
         return { $within: [lo, hi] }
       }
-      case 'list':
-        return {
-          $oneOf: e.items.map((item) => {
-            const v = this.expr(item, vars)
-            if (typeof v === 'number' || typeof v === 'string') return v
-            if (typeof v === 'boolean') return String(v)
-            if (v instanceof EnumVal) return v.name
-            throw new SpecError(`a list can only hold plain values, got ${this.describe(v)}`, e.line)
-          }),
-        }
       case 'call':
         return { pattern: this.call(e.name, e.args, vars, e.line) }
       case 'jsx':

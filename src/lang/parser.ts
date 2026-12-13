@@ -16,7 +16,6 @@ export type Expr = Pos &
     | { k: 'binary'; op: '+' | '-'; l: Expr; r: Expr }
     | { k: 'neg'; e: Expr }
     | { k: 'within'; lo: Expr; hi: Expr }
-    | { k: 'list'; items: Expr[] }
     | { k: 'call'; name: string; args: Arg[] }
     | { k: 'jsx'; el: Jsx }
     | { k: 'and'; parts: Expr[] } // p & q
@@ -260,7 +259,6 @@ export function parse(src: string): Decl[] {
       eat(')')
       return e
     }
-    if (maybe('[')) return { k: 'list', items: list(']', expr), line }
     if (maybe('.')) return { k: 'case', name: ident('an enum case'), line }
     if (t.t === 'ident') {
       i++

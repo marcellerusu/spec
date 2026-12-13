@@ -155,14 +155,6 @@ describe('types on the page', () => {
     assert.equal(await check(`assert some(cell(x: 0, y: 0, state: .open, mine: true))`), true)
     assert.equal(await check(`assert some(cell(x: 0, y: 0, state: .init, _))`), false)
   })
-
-  test('[a, b] means one of', async () => {
-    await html(`<b data-x="2" data-s="b"></b>`)
-    assert.equal(await check(`assert some(<any data-x={[1, 2]} />)`), true)
-    assert.equal(await check(`assert some(<any data-x={[1, 3]} />)`), false)
-    assert.equal(await check(`assert some(<any data-s={["a", "b"]} />)`), true)
-  })
-
 })
 
 describe('literals', () => {

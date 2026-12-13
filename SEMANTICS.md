@@ -1,12 +1,13 @@
 # Semantics: decisions so far
 
-The library defines **specs** for web apps. A spec is a behaviour that runs as an
+This is a language for writing **specs** for web apps, and a runner that checks
+them. A spec is a behaviour that runs as an
 automated UI test against the real rendered DOM. It never runs against the
 implementation's internal state.
 
 ## Purpose
 
-The spec is the source of truth. It's not an app library. The loop:
+The spec is the source of truth. The loop:
 
 1. An LLM reads the spec and generates an HTML app.
 2. The spec runs against that generated app.
@@ -20,9 +21,8 @@ asserts "not `init`", so a flagged cell may stop the cascade or may not.
 
 - Every test runs against the one LLM-generated HTML app, starting from
   whatever page it renders when it loads.
-- There are no root patterns, sample pages or setup hooks.
-- **Each run reloads the page.** Runs are independent. (Continuing on the same
-  page to reach later game states is a later decision.)
+- **Each run reloads the page.** Runs are independent. To reach later
+  states, a behaviour calls others and uses `pick`, as `play_game` does.
 - **Failures feed the repair loop.** The runner reports which behaviours
   failed. The LLM uses that report to fix the app, and the loop repeats until
   every behaviour passes. Reproducing a specific random layout is not a goal
@@ -64,13 +64,14 @@ syntax is in `SYNTAX.md`.
 - **Nesting means descendant, not direct child.** `<a><b/></a>` matches
   `<a><c><b/></c></a>`, the same way CSS's descendant combinator works.
 - **The root is the subject.** A match is the outermost element of the pattern.
-  `some`, `none`, `all` and `click` all refer to that element. (Implemented by
+  `some`, `none`, `len`, `all` and `click` all refer to that element. (Implemented by
   matching the root with CSS, then checking children against its descendants
   in JS. That's equivalent to `a:has(b)`, and variables can be read from any
   level.)
 - **`for` iterates distinct variable bindings**, not elements. Duplicates are
   removed.
-- **Values are always quoted and escaped** when compiled to CSS (`[data-x="3"]`).
+- **Strings are always quoted and escaped** when compiled to CSS
+  (`[data-state="open"]`).
 - **Patterns compose.** Small base patterns are combined into bigger ones. `p & q`
   means one element that matches both.
 - **Parameters can be read back from the page**, by matching the pattern against
@@ -94,17 +95,22 @@ syntax is in `SYNTAX.md`.
 ## Conditions
 
 - `some(p)`: some element matches `p`. `none(p)`: no element matches `p`.
+- `len(p) == len(q)`, `len(p) == 3`: compares how many elements match. Each
+  element counts once, however many ways it matches.
 - They're data too, evaluated against the live page when the interpreter
   reaches them.
-- `some` means "at least one". `none` is the only way to say "all": "every X
-  is Y" has to be written as "no X is not-Y". So
+- `some` means "at least one". To say "all", use `none`: "every X is Y" is
+  written as "no X is not-Y". So
   `some(around(x, y, state: .open, _))` doesn't mean "all neighbours are open".
   It is true as soon as the cell at `x, y` itself is open.
 - **Matching runs in the browser.** Node sends the pattern as plain data
   (matchers are a fixed set, e.g. `within(2, 4)` → `{$within: [2, 4]}`). The
-  matching code runs in the page as a Playwright custom selector engine, and
-  handles CSS, numbers and nesting there. Many conditions can be checked in one
-  round trip (the runner does this to check `where` for every candidate).
+  matching code runs in the page, and handles CSS, numbers and nesting there.
+  - Conditions and values read from the page go through `page.evaluate`, so many
+    can be checked in one round trip (the runner does this to check `where` for
+    every candidate).
+  - `click` and `right click` use the same code as a Playwright custom selector
+    engine, so they're real clicks.
 
 ## Commands
 
@@ -131,6 +137,10 @@ syntax is in `SYNTAX.md`.
 - `for d in all(p) where cond { ... }`: for every distinct set of values `d` reads
   from the elements matching `p`, run the block if `cond` holds. The page is read
   when the `for` is reached (after any earlier actions).
+- `pick d in all(p) where cond`: reads the page the same way, but takes one set of
+  values at random from those for which `cond` holds, and uses it for the rest of
+  the block. It's for values that depend on what earlier actions did. If nothing
+  passes, the run is skipped, even after an action.
 - Why not Cypress/Playwright-style retrying assertions: an assertion like
   `none(p)` passes immediately on the old page, before the app has updated.
   And assertions live inside `for` blocks, so a single one can't be retried on
@@ -153,9 +163,9 @@ syntax is in `SYNTAX.md`.
   - If a behaviour *starts* by calling a child, the child's `where` is
     part of the parent's, so the parent only picks values the
     child accepts.
-- Express recursion as an invariant over the DOM, not as a recursive call:
-  "for every open cell X, if P then Q" chains outward by itself. It stops where
-  P is false. There's no `seen` set and nothing that can fail to terminate.
+- Don't write a cascade as a recursive call. Use a `for` over the page: "for
+  every open cell X, if P then Q" covers the whole chain, because each opened
+  cell is checked too. It stops where P is false.
 
 ## Invariants
 
@@ -197,5 +207,4 @@ syntax is in `SYNTAX.md`.
 
 ## Open
 
-- Inputs: still part of the model, but unused right now.
-- Other actions (`type`, ...).
+- Other actions (`type`, ...), and the inputs they would need.
