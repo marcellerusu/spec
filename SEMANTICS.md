@@ -38,7 +38,8 @@ contain no bounds checks.
 
 ## Patterns
 
-A pattern is JSX that describes what part of the DOM looks like.
+A pattern is a JSX-like description of what part of the DOM looks like. The
+syntax is in `SYNTAX.md`.
 
 - **`<any>`** matches an element with any tag.
 - **Attributes match partially.** The listed attributes must be present and equal. Any others are ignored.
@@ -48,7 +49,6 @@ A pattern is JSX that describes what part of the DOM looks like.
   - **Numbers** compare numerically, done in JS: `data-x={3}` matches
     `data-x="3"` and `data-x="3.0"`. CSS only checks that the attribute is
     present.
-  - Integers and floats are not distinguished.
   - An attribute that isn't a valid number (empty, `"abc"`) never matches a
     number or a numeric matcher.
 - **Attribute values can be matchers.** `data-x={within(1, 3)}` matches any
@@ -64,50 +64,32 @@ A pattern is JSX that describes what part of the DOM looks like.
 - **Nesting means descendant, not direct child.** `<a><b/></a>` matches
   `<a><c><b/></c></a>`, the same way CSS's descendant combinator works.
 - **The root is the subject.** A match is the outermost element of the pattern.
-  `some`, `none`, `forAll` and `click` all refer to that element. (Implemented by
+  `some`, `none`, `all` and `click` all refer to that element. (Implemented by
   matching the root with CSS, then checking children against its descendants
   in JS. That's equivalent to `a:has(b)`, and variables can be read from any
   level.)
-- **`forAll` iterates distinct variable bindings**, not elements. Duplicates are
+- **`for` iterates distinct variable bindings**, not elements. Duplicates are
   removed.
 - **Values are always quoted and escaped** when compiled to CSS (`[data-x="3"]`).
-- **Patterns compose.** Small base patterns (`cell`, `init`, `open`, `mine`) are
-  combined into bigger ones. `and(p, q)` means one element that matches both.
-- **Parameterised patterns declare their variables and types:**
-  `const cell = pattern({x: num, y: num}, ({x, y}) => <any data-x={x} data-y={y}/>)`.
+- **Patterns compose.** Small base patterns are combined into bigger ones. `p & q`
+  means one element that matches both.
+- **Parameters can be read back from the page**, by matching the pattern against
+  the DOM. That's where a behaviour's values come from, and the names in a `for`
+  or `pick`.
   - The declared type converts values read from the page (`"3"` → `3`). A value
     that doesn't convert doesn't match.
-  - TS gets the variables' types from the declaration.
-  - **`pattern(...)` is a description, not a computation.** Every declared
-    variable must appear directly as an attribute value, so that it can be
-    filled from the page. The check runs once, when the pattern is defined.
-  - **A computed pattern is a plain function.** `around` uses `x - 1`, so it
-    is a plain function that returns a concrete pattern. `some`/`none`/`forAll`
-    only accept patterns, so `some(around)` is a **compile-time error**.
-  - **Types:** `pattern({x: num}, …)` infers `{x: number}`, Zod-style but
-    much simpler. `Pattern<V>` carries its variables. A constant pattern is
-    `Pattern<{}>`.
-  - **`and` merges variables.** `and(Pattern<A>, Pattern<B>)` is
-    `Pattern<A & B>`. If both use the same variable name, they must fill it
-    with the **same value** (unification). If the types conflict (`x: number`
-    vs `x: string`), the merged type is `never`, which is a compile error.
-  - **Applied:** `cell({x: 1, y: 2})` is a concrete pattern.
-  - **Unapplied:** `cell` on its own means all of its variables are free.
-    The runner fills them in by matching against the DOM. `and(cell, init)`
-    with `cell` unapplied is still a pattern with free variables.
+  - A parameter can only be read back if it goes straight to an attribute.
+    `around` uses `x - 1`, so it can't be used to read values.
+  - A parameter used in several places must have the **same value** in all of
+    them (unification).
 
 ## Behaviours are data
 
-- A behaviour's body doesn't run anything. It's a plain (synchronous) function
-  that **returns a list of commands**. An interpreter runs them later.
+- A behaviour's body doesn't run anything. It's compiled to a **list of
+  commands**, and an interpreter runs them later.
 - Because the body is data, the interpreter can look at it before running it.
-  That's how `assume` works (see below).
-- Every command records the spec line that built it, for error messages.
-- No `await` anywhere in a spec, so there's no forgotten-`await` mistake.
-- JS `for` and `if` can't be used to decide things about the page: the page
-  hasn't been read yet when the body is built. Use `forAll` and `when` instead.
-  (Proxies can't capture `if` or `x - 1`, so this can't be hidden.) Plain JS is
-  still fine for anything that doesn't depend on the page, e.g. `around(c)`.
+  That's how a call at the start of a behaviour adds to its `where` (see below).
+- Every command records the spec line it came from, for error messages.
 
 ## Conditions
 
@@ -115,21 +97,20 @@ A pattern is JSX that describes what part of the DOM looks like.
 - They're data too, evaluated against the live page when the interpreter
   reaches them.
 - `some` means "at least one". `none` is the only way to say "all": "every X
-  is Y" has to be written as "no X is not-Y". So `some(and(around(o), open))`
-  doesn't mean "all neighbours are open". It is true as soon as `o` itself is
-  open.
+  is Y" has to be written as "no X is not-Y". So
+  `some(around(x, y, state: .open, _))` doesn't mean "all neighbours are open".
+  It is true as soon as the cell at `x, y` itself is open.
 - **Matching runs in the browser.** Node sends the pattern as plain data
   (matchers are a fixed set, e.g. `within(2, 4)` → `{$within: [2, 4]}`). The
   matching code runs in the page as a Playwright custom selector engine, and
   handles CSS, numbers and nesting there. Many conditions can be checked in one
-  round trip (the runner does this to check `assume`s for every candidate).
+  round trip (the runner does this to check `where` for every candidate).
 
 ## Commands
 
-- `assume(cond)`, `assert(cond)`: see Behaviours.
-- `click(p)`: `p` must match exactly one element. Clicking it is the action.
-  The interpreter waits for the DOM to settle before carrying on. A `p` with
-  free variables is an error when the command is built.
+- `assert cond`: if false, the test fails.
+- `click p`: `p` must match exactly one element. Clicking it is the action.
+  The interpreter waits for the DOM to settle before carrying on.
 - **What "settled" means:** a fixed quiet window is only a guess (too short
   misses a delayed update, too long wastes time on every action), so the
   interpreter watches the work the action starts instead. Just before the
@@ -144,55 +125,41 @@ A pattern is JSX that describes what part of the DOM looks like.
     transitions, WebSockets. Something that keeps rescheduling a short timeout
     (polling) never settles.
   - Tracking patches `setTimeout`, `fetch` and `XMLHttpRequest` in the page.
-- `rightClick(p)`: the same as `click`, with the right mouse button. The
+- `right click p`: the same as `click`, with the right mouse button. The
   browser fires `contextmenu` (not `click`), e.g. to flag a cell. Same
-  exactly-one rule, same settle wait, same `{ wait }` option.
-- **Overriding the wait:** `click(p, { wait: 500 })` makes that one action
-  wait for 500ms without mutations (instead of 33ms), e.g. for an animation. It's an escape
-  hatch, not the norm.
-- `forAll(p, (v) => commands)`: for every binding of `p`'s free variables on
-  the page, run the commands. The bindings are read when `forAll` is reached
-  (after any earlier actions), and duplicates are removed.
-- `when(cond, ...commands)`: run the commands only if `cond` holds when it's
-  reached.
+  exactly-one rule, same settle wait.
+- `for d in all(p) where cond { ... }`: for every distinct set of values `d` reads
+  from the elements matching `p`, run the block if `cond` holds. The page is read
+  when the `for` is reached (after any earlier actions).
 - Why not Cypress/Playwright-style retrying assertions: an assertion like
   `none(p)` passes immediately on the old page, before the app has updated.
-  And assertions live inside `forAll` and `when`, so a single one can't be
-  retried on its own.
+  And assertions live inside `for` blocks, so a single one can't be retried on
+  its own.
 
 ## Behaviours
 
-- `pre(pattern, (c) => commands)` declares a behaviour. The pattern says where
-  the behaviour's free variables come from: the runner lists every match.
-- **`assume`s are only allowed at the start**, before any other command
-  (including inside `when`/`forAll`). Anywhere else is a spec error, reported as
-  a failure at that line.
-- **Leading `assume`s are part of the guard.** Before running anything, the
-  interpreter builds the body for every match of the pattern and checks its
-  leading `assume`s against the page, all in one round trip. It then picks one
-  of the matches where they all hold. A behaviour is skipped only when no match
-  passes, and the skip says which `assume` failed most often.
-- `assert(cond)`: if false, the test fails.
-- **Calling a behaviour builds a command.** `child(c)` runs `child` with `c`
-  bound; `child()` lets the interpreter pick, as the runner does.
-  - **Bound by the caller:** the child's pattern is checked again, along with
-    its leading `assume`s. If that doesn't hold:
+- **A behaviour's `where` is its guard.** A `some(...)` in it says where the
+  behaviour's values come from: the runner lists every match.
+- Before running anything, the interpreter checks the rest of the `where` for
+  every match, all in one round trip. It then picks one of the matches that pass.
+  A behaviour is skipped only when no match passes, and the skip says which
+  `where` clause failed most often.
+- **Calling a behaviour** (`child(x, y)`) runs it with the caller's values.
+  - The child's `where` is checked against them. If it doesn't hold:
     - **before any action in the run**, the whole run is skipped, including every
       parent: the values were just a bad pick.
     - **after an action**, the run fails at the call. The spec led the page to a
       state where the child should apply, so skipping would hide a bug.
-  - If a behaviour *starts* by calling a child with bound values, the child's
-    guard is part of the parent's guard, so the parent only picks values the
+  - If a behaviour *starts* by calling a child, the child's `where` is
+    part of the parent's, so the parent only picks values the
     child accepts.
 - Express recursion as an invariant over the DOM, not as a recursive call:
   "for every open cell X, if P then Q" chains outward by itself. It stops where
   P is false. There's no `seen` set and nothing that can fail to terminate.
-- Prefer inline code with no helpers. Patterns are the only shared vocabulary.
-- (`pre(...)` is a wrapper because TS doesn't allow decorators on plain functions.)
 
 ## Invariants
 
-- An `invariant` (spec language only) is checked on page load and after every
+- An `invariant` is checked on page load and after every
   action, once the page has settled, whichever behaviour is running. It's checked
   for every match of its `where`.
 - Use one for what has to hold in every state (e.g. cells are unique). It's
@@ -208,18 +175,17 @@ A pattern is JSX that describes what part of the DOM looks like.
 
 ## Running
 
-- A spec file exports its behaviours. Every exported behaviour runs against
-  the app: `npx tsx src/cli.ts spec.tsx app.html [--runs N]`
-  (20 runs by default).
+- Every behaviour in the spec file runs against the app:
+  `npx tsx src/cli.ts app.spec app.html [--runs N]` (20 runs by default).
 - Runs are independent, so they run in parallel on separate pages
   (`--concurrency N`, default: up to 8).
-- Commands that only read the page (`assert`, a `when` containing only reads,
-  a `forAll` whose bodies only read) have all their conditions checked in one
+- Commands that only read the page (`assert`, a `for` whose block only
+  asserts) have all their conditions checked in one
   round trip, then replayed in order, so the reported failure is the same.
 - The report gives each behaviour's passed, skipped and failed counts. Failures
   are grouped by assertion line and show:
   - the spec line that failed,
-  - the variable values each behaviour (and each `forAll`) was running with
+  - the variable values each behaviour (and each `for`) was running with
     (`in expand with {...}`),
   - any JS errors the page threw.
   The exit code is 1 if anything failed.
@@ -231,5 +197,5 @@ A pattern is JSX that describes what part of the DOM looks like.
 
 ## Open
 
-- Inputs (`input({default})`): still part of the model, but unused right now.
+- Inputs: still part of the model, but unused right now.
 - Other actions (`type`, ...).

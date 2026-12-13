@@ -143,7 +143,7 @@ pattern name(param: type, ...) is <pattern>
 ### Combining patterns: `&`
 
 `p & q` matches **one element that matches both** `p` and `q`, like an
-intersection type in TypeScript. It's the same as `and(p, q)` in `SEMANTICS.md`.
+intersection type in TypeScript.
 
 ```
 pattern a is <any><span /></any>
@@ -204,12 +204,12 @@ behaviour name(param: type, ...)
 ```
 
 - **Behaviours are functions.** Parameters are plain typed variables.
-- **`where` is the guard.** It replaces `pre(...)` and leading `assume`s.
+- **`where` is the guard** (see `SEMANTICS.md`).
 - **Where parameters come from:**
   - **From a caller, when supplied:** `flag(x, y)`. The `where` is checked
     against them. If it doesn't hold, the run is skipped when nothing has been
     clicked yet, and failed after that (as in `SEMANTICS.md`).
-  - **Otherwise from the page, with the same rules as `pre`:**
+  - **Otherwise from the page:**
     1. The runner lists every candidate on the page.
     2. It checks `where` for each one in a single round trip.
     3. It picks **one at random** from those that pass.
@@ -268,7 +268,7 @@ Other actions (`type`, ...) and inputs are out of scope for now.
     elements with `around` and reads them with `cell`.
   - If a snapshot doesn't fit `d` (e.g. it's missing `data-x`), the spec fails
     at that line.
-  - Identical sets of values are de-duplicated (as for `forAll`).
+  - Identical sets of values are de-duplicated.
 
 ### `pick`
 
