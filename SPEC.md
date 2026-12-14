@@ -363,6 +363,7 @@ ways of doing it.
 | `click p` | Click the one element matching `p`. |
 | `right click p` | The same, with the right mouse button. |
 | `hover p` | Move the mouse over the one element matching `p`. |
+| `type "text" p` | Replace what's in the one field matching `p` with `text`. |
 | `keypress .key` | Press a key. |
 | `assert cond` | Fail the test if `cond` is false. |
 | `for d in all(p) where cond { ... }` | Run the block for each set of values `d` reads from the elements matching `p`. The `where` is optional. |
@@ -386,6 +387,27 @@ ways of doing it.
   user. The mouse stays there until another `hover` or a click moves it.
 - Every run starts with the mouse off the page.
 - The runner then waits for the page to settle, the same as after a `click`.
+
+### `type`
+
+```
+type "hello" <input name="search" />
+keypress .enter
+```
+
+- `p` must match **exactly one** element, or the run fails. It also has to be
+  something you can type text into: a text-like `<input>` (`text`, `search`, `url`,
+  `tel`, `email`, `password` or `number`), a `<textarea>` or a `contenteditable`
+  element, and not disabled or read-only.
+- **It replaces what's there.** It clicks the element, selects its contents and types
+  over them. `type "" p` clears it.
+- The text is always a string literal.
+- Every character is a real key press. The element keeps the focus afterwards, so a
+  `keypress` goes to it.
+- It's **one action**: the runner waits for the page to settle, and checks the
+  invariants, once the whole text is typed, not after each character.
+- Patterns see attributes, not what's in a field. Assert on what the app does
+  with the text.
 
 ### `keypress`
 
@@ -498,7 +520,7 @@ invariant cells_are_unique(x: nat, y: nat)
 ### Reserved words
 
 These can't be used as names: `enum`, `pattern`, `behaviour`, `invariant`, `is`,
-`where`, `and`, `click`, `right`, `hover`, `keypress`, `assert`, `for`, `pick`, `match`, `in`, `all`, `some`,
+`where`, `and`, `click`, `right`, `hover`, `type`, `keypress`, `assert`, `for`, `pick`, `match`, `in`, `all`, `some`,
 `none`, `len`, `true`, `false`, `nat`, `bool`, `_`. Enum cases, tags and
 attributes can be any of these (`Side.right`), because they're the page's words.
 

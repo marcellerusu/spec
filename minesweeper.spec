@@ -28,8 +28,7 @@ behaviour expand(x: nat, y: nat)
   where some(cell(x, y, state: .init, _))
     and none(around(x, y, _, mine: true))
 {
-  click cell(x, y, _, _)
-  assert some(cell(x, y, state: .open, _))
+  open(x, y)
 
   for cell(x: x1, y: y1, _, _) in all(cell(_, _, state: .open, _))
     where none(around(x: x1, y: y1, _, mine: true))

@@ -403,6 +403,8 @@ class Compiler {
     switch (st.k) {
       case 'press':
         return [{ kind: 'press', name: st.button, node: this.pattern(st.pattern, s), where }]
+      case 'type':
+        return [{ kind: 'type', text: st.text, node: this.pattern(st.pattern, s), where }]
       case 'keypress':
         if (!isKey(st.key)) throw new SpecError(`unknown key \`.${st.key}\`: the keys are ${Object.keys(KEYS).map((k) => `.${k}`).join(', ')}`, st.line)
         return [{ kind: 'keypress', key: st.key, where }]

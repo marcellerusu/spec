@@ -195,6 +195,56 @@ describe('hover', () => {
   })
 })
 
+describe('type', () => {
+  const value = () => page.locator('#a').evaluate((el: any) => el.value ?? el.textContent)
+
+  test('replaces what is there, and "" clears it', async () => {
+    for (const field of [
+      '<input id="a" value="12">',
+      '<input id="a" type="number" value="12">',
+      '<input id="a" type="email" value="12">',
+      '<textarea id="a">1\n2</textarea>',
+      '<div id="a" contenteditable>12</div>',
+    ]) {
+      await html(field)
+      await perform(`type "345" <any id="a" />`)
+      assert.equal(await value(), '345', field)
+      await perform(`type "" <any id="a" />`)
+      assert.equal(await value(), '', field)
+    }
+  })
+
+  test('presses a key for each character', async () => {
+    await html(`<input onkeydown="document.body.dataset.keys = (document.body.dataset.keys ?? '') + event.key">`)
+    await perform(`type "a B" <input /> assert some(<body data-keys="a B" />)`)
+  })
+
+  test('keeps the focus, so enter submits', async () => {
+    await html(`<form onsubmit="event.preventDefault(); document.body.dataset.sent = this.q.value"><input name="q"></form>`)
+    await perform(`type "hi" <input name="q" /> keypress .enter assert some(<body data-sent="hi" />)`)
+  })
+
+  test('waits for a debounced update', async () => {
+    await html(`<input oninput="clearTimeout(window.t); window.t = setTimeout(() => (document.body.dataset.q = this.value), 300)">`)
+    await perform(`type "hi" <input /> assert some(<body data-q="hi" />)`)
+  })
+
+  test('needs exactly one match', async () => {
+    await html(``)
+    await assert.rejects(perform(`type "a" <input />`), failure(/^type: .*found 0/))
+    await html(`<input><input>`)
+    await assert.rejects(perform(`type "a" <input />`), failure(/^type: .*found 2/))
+  })
+
+  test('needs something to type into', async () => {
+    for (const el of ['<button id="a">b</button>', '<input id="a" type="checkbox">', '<input id="a" readonly>',
+      '<input id="a" disabled>', '<fieldset disabled><input id="a"></fieldset>']) {
+      await html(el)
+      await assert.rejects(perform(`type "a" <any id="a" />`), failure(/^type: .*isn't something you can type into/), el)
+    }
+  })
+})
+
 describe('keypress', () => {
   test('presses the key, without focusing or clicking anything', async () => {
     await html(`<button onclick="document.body.dataset.clicked = ''"></button>

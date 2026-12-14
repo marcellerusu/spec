@@ -66,7 +66,7 @@ describe('compile errors', () => {
     ))
 
   test('reserved words can\'t be used as names', () => {
-    for (const word of ['len', 'click', 'hover', 'keypress', 'all', 'in', 'true', 'nat', '_']) {
+    for (const word of ['len', 'click', 'hover', 'type', 'keypress', 'all', 'in', 'true', 'nat', '_']) {
       const reserved = new RegExp(`\`${word}\` is a reserved word`)
       fails(`pattern ${word} is <any />`, reserved)
       fails(`enum ${word} { a }`, reserved)
@@ -123,6 +123,14 @@ describe('compile errors', () => {
     fails(`behaviour b() { assert some(1..2) }`, /expected a pattern, got a range/)
   })
 
+  test('type needs a literal text and a target', () => {
+    assert.doesNotThrow(() => compile(HEADER + `behaviour b() { type "a" <input type="text" /> type "" cell(_, _, _, _) }`))
+    fails(`behaviour b() { type <input /> }`, /expected the text to type, e\.g\. type "hello" <input \/>, found "<"/)
+    fails(`behaviour b() { type x <input /> }`, /expected the text to type/)
+    fails(`behaviour b() { type "a" }`, /expected a value, found "}"/)
+    fails(`behaviour b() { type "a" "b" }`, /expected a pattern, got "b"/)
+  })
+
   test('keypress needs a known key, and has no target', () => {
     assert.doesNotThrow(() => compile(`behaviour b() { keypress .space keypress .right }`))
     fails(`behaviour b() { keypress .spcae }`, /unknown key `\.spcae`: the keys are \.space, \.enter/)
@@ -134,7 +142,7 @@ describe('compile errors', () => {
   })
 
   test('an invariant can\'t act on the page', () => {
-    for (const action of ['hover <button />', 'keypress .space'])
+    for (const action of ['hover <button />', 'type "a" <input />', 'keypress .space'])
       fails(`behaviour b() {} invariant i(x: nat) where some(<any data-x={x} />) { ${action} }`, /can only contain `assert`/)
   })
 
@@ -511,7 +519,7 @@ describe('pick', () => {
   })
 })
 
-describe('hover and keypress', () => {
+describe('hover, type and keypress', () => {
   test('run from a spec, and invariants are checked after them', async () => {
     const { b, i } = compile(`behaviour b(x: nat) where some(<any data-x={x} />) { hover <any data-x={x} /> keypress .down assert some(<any data-s="moved" />) }
       invariant i(x: nat) where some(<any data-x={x} />) { assert none(<any data-bad />) }`)
@@ -525,6 +533,16 @@ describe('hover and keypress', () => {
     await assert.rejects(start(b, newRun([i])), broken(/after hover in/))
     await app('', `p.dataset.bad = ''`)
     await assert.rejects(start(b, newRun([i])), broken(/after keypress \.down in/))
+  })
+
+  test('invariants are checked once the whole text is typed', async () => {
+    const { b, i } = compile(`behaviour b() { type "abc" <input /> }
+      invariant i() { assert none(<any data-bad />) }`)
+    const bad = (when: string) => html(`<input oninput="this.toggleAttribute('data-bad', ${when})">`)
+    await bad(`this.value !== 'abc'`)
+    await start(b, newRun([i]))
+    await bad(`this.value === 'abc'`)
+    await assert.rejects(start(b, newRun([i])), (e) => e instanceof Violation && /after type in b/.test(e.broken[0].failure.message))
   })
 })
 

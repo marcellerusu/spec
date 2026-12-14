@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFileSync } from 'node:fs'
-import type { Page } from 'playwright'
+import type { Locator, Page } from 'playwright'
 import { display, type PNode } from './pattern.ts'
 
 export const ENGINE = readFileSync(new URL('./engine.js', import.meta.url), 'utf8')
@@ -65,6 +65,7 @@ export type Command =
   | { kind: 'assume'; cond: Cond; where: Where } // only at the start of a behaviour: the rest of its `where`
   | { kind: 'assert'; cond: Cond; message: string; where: Where }
   | { kind: 'press'; name: 'click' | 'right click' | 'hover'; node: PNode; where: Where }
+  | { kind: 'type'; text: string; node: PNode; where: Where } // replaces what's in the field
   | { kind: 'keypress'; key: Key; where: Where }
   | { kind: 'forAll'; node: PNode; body: (b: Values) => Command[]; where: Where; label: string }
   | { kind: 'pick'; node: PNode; guard: (b: Values) => Cond[]; body: (b: Values) => Command[]; where: Where; label: string }
@@ -317,6 +318,21 @@ function replay(cmds: Command[], ok: boolean[], k = 0): number {
   return k
 }
 
+// the one element an action is for
+async function only(action: string, node: PNode, where: Where): Promise<Locator> {
+  const target = page().locator(`spec=${encodeURIComponent(JSON.stringify(node))}`)
+  const n = await target.count()
+  if (n !== 1) throw new Failure(`${action}: expected exactly 1 element matching ${display(node)}, found ${n}`, where)
+  return target
+}
+
+// Runs in the browser: whether a user could type text into `el`. Playwright's `isEditable`
+// doesn't say: it's true for a checkbox.
+const typeable = (el: any): boolean =>
+  el.isContentEditable ||
+  (el.matches('textarea, input') && !el.matches(':disabled') && !el.readOnly &&
+    (el.localName === 'textarea' || ['text', 'search', 'url', 'tel', 'email', 'password', 'number'].includes(el.type)))
+
 async function exec(cmd: Command): Promise<void> {
   switch (cmd.kind) {
     case 'assume':
@@ -328,12 +344,22 @@ async function exec(cmd: Command): Promise<void> {
     }
     case 'press': {
       const { name, node, where } = cmd
-      const target = page().locator(`spec=${encodeURIComponent(JSON.stringify(node))}`)
-      const n = await target.count()
-      if (n !== 1) throw new Failure(`${name}: expected exactly 1 element matching ${display(node)}, found ${n}`, where)
+      const target = await only(name, node, where)
       return act(name, where, () =>
         name === 'hover' ? target.hover({ timeout: TIMEOUT_MS }) : target.click({ button: name === 'click' ? 'left' : 'right', timeout: TIMEOUT_MS }),
       )
+    }
+    case 'type': {
+      const { text, node, where } = cmd
+      const target = await only('type', node, where)
+      if (!(await target.evaluate(typeable))) throw new Failure(`type: ${display(node)} isn't something you can type into`, where)
+      return act('type', where, async () => {
+        await target.click({ timeout: TIMEOUT_MS })
+        await target.selectText({ timeout: TIMEOUT_MS })
+        // typing replaces the selection, and nothing to type means deleting it
+        if (text) await page().keyboard.type(text)
+        else await page().keyboard.press(KEYS.backspace)
+      })
     }
     case 'keypress':
       return act(`keypress .${cmd.key}`, cmd.where, () => page().keyboard.press(KEYS[cmd.key]))
