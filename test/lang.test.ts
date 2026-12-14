@@ -60,7 +60,6 @@ describe('compile errors', () => {
     fails(`${P} behaviour b() { click item(id: State.open) }`, /`id` is a string, got State\.open/)
     fails(`${P} behaviour b(x: nat) where some(<any data-x={x} />) { click item(id: x) }`, /`id` is a string/)
     fails(`behaviour b() { click cell(x: "1", _, _, _) }`, /`x` is a nat, got "1"/)
-    fails(`behaviour b(id: string) {}`, /takes every parameter \(id\)/)
     fails(`pattern string is <any />`, /`string` is a reserved word/)
   })
 
@@ -73,8 +72,8 @@ describe('compile errors', () => {
     fails(`pattern x is <b /> ` + b(`<p>{x}</p>`), /could be the variable or the pattern `x`/)
   })
 
-  test('a behaviour needs a some(...) that reads every parameter', () =>
-    fails(`behaviour b(x: nat, y: nat) where none(cell(x, y, _, _)) {}`, /needs a `where some\(...\)`/))
+  test('one some(...) has to read every parameter that comes from the page', () =>
+    fails(`behaviour b(x: nat, y: nat) where some(<any data-x={x} />) and some(<any data-y={y} />) {}`, /needs a `where some\(...\)`.*\(x, y\)/))
 
   test('values can only be read back through patterns that use them directly', () =>
     fails(
@@ -150,9 +149,10 @@ describe('compile errors', () => {
     assert.doesNotThrow(() => compile(HEADER + `${P} { type id <input /> type id (<input /> & <any name="q" />) type id item(id) }`))
     fails(`${P} { type nope <input /> }`, /unknown name `nope`/)
     fails(`${P} { type where <input /> }`, /expected the text to type .*found "where"/)
-    fails(`behaviour b(x: nat) where some(<any data-x={x} />) { type x <input /> }`, /type needs a string, got 0/)
-    fails(`enum E { on, off } behaviour b(e: E) { type e <input /> }`, /type needs a string, got E\.on/)
-    fails(`pattern field is <input /> behaviour b() { type field <input /> }`, /type needs a string, got a pattern/)
+    assert.doesNotThrow(() => compile(`behaviour b(x: nat) where some(<any data-x={x} />) { type x <input /> }`))
+    fails(`behaviour b(x: bool) { type x <input /> }`, /type needs a string or a nat, got false/)
+    fails(`enum E { on, off } behaviour b(e: E) { type e <input /> }`, /type needs a string or a nat, got E\.on/)
+    fails(`pattern field is <input /> behaviour b() { type field <input /> }`, /type needs a string or a nat, got a pattern/)
     fails(`behaviour b() { type "a" }`, /expected a value, found "}"/)
     fails(`behaviour b() { type "a" "b" }`, /expected a pattern, got "b"/)
   })
@@ -586,8 +586,17 @@ describe('inputs and match', () => {
     assert.deepEqual(m.read.cases, [{}])
   })
 
-  test('other parameters still have to be read from the page, and invariants have no inputs', () => {
-    fails(`${IN} behaviour b(x: nat, y: nat, on: bool, input: Input) ${W} {}`, /takes every parameter \(x, y, on\)/)
+  test('any other type no some(...) reads is generated', () => {
+    const m = compile(HEADER + IN + `
+      behaviour mix(x: nat, y: nat, on: bool, input: Input, text: string, n: nat) ${W} and none(cell(x: n, y, _, _)) {}
+      behaviour read(x: nat, y: nat) ${W} {}`)
+    assert.deepEqual(m.mix.generated, [{ name: 'on', type: 'bool' }, { name: 'text', type: 'string' }, { name: 'n', type: 'nat' }])
+    assert.deepEqual(m.mix.cases, [{ input: 'mouse' }, { input: 'key' }])
+    assert.deepEqual(m.read.generated, [])
+  })
+
+  test('invariants have no inputs', () => {
+    fails(`invariant i(text: string) {}`, /takes every parameter \(text\)/)
     fails(`${IN} invariant i(x: nat, y: nat, input: Input) ${W} {}`, /takes every parameter \(x, y, input\)/)
   })
 

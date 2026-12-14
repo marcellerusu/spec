@@ -326,13 +326,15 @@ behaviour name(param: type, ...)
 ```
 
 **Behaviours are functions.** Parameters are plain typed variables, and `where`
-is the guard. The parameters' values come from a caller, or from the page.
+is the guard. The parameters' values come from a caller, from the page, or from
+the runner ([inputs](#inputs)).
 
 ### Values from the page
 
 When the runner starts a behaviour, it finds the values itself:
 
-1. It lists every candidate on the page.
+1. It lists every candidate on the page, and adds a value for each
+   [input](#inputs).
 2. It checks `where` for each one.
 3. It picks **one at random** from those that pass.
 
@@ -342,8 +344,8 @@ clause failed most often.
 **Where candidates come from:** a `some(...)` in the `where` whose pattern puts
 every parameter (except [inputs](#inputs)) straight into an attribute or text, e.g.
 `some(cell(x, y, state: .init, _))`. The first one that does lists the
-candidates, and the rest of `where` filters them. If there isn't one, it's an
-error.
+candidates, and the rest of `where` filters them. If the parameters are only read
+by several `some(...)`s between them, it's an error.
 
 ### Inputs
 
@@ -364,17 +366,32 @@ behaviour flag(x: nat, y: nat, input: Input)
 }
 ```
 
-An enum parameter that no `some(...)` in the `where` reads is an **input**: its
-value doesn't come from the page. It's for saying the same thing about several
-ways of doing it.
+A parameter that no `some(...)` in the `where` reads is an **input**: its value
+doesn't come from the page, so the runner supplies it.
 
-- **The runner runs every case**, each as if it were its own behaviour: with its own
-  runs, and its own line in the report (`flag(input: .spacebar)`). Several inputs run
-  in every combination.
+- **An enum: every case**, each as if it were its own behaviour, with its own
+  runs and its own line in the report (`flag(input: .spacebar)`). Several enums run
+  in every combination. It's for saying the same thing about several ways of doing it.
+- **A `string`, `nat` or `bool`: a random value for each run.** It's for saying
+  something about any value, e.g. what a user types:
+
+  ```
+  behaviour add_item(text: string) {
+    type text new_item()
+    keypress .enter
+    assert some(item(desc: text, _))
+  }
+  ```
+
+  - A `string` is printable ASCII, up to about 100 characters. It's never empty, with
+    no spaces around it and never several in a row, so it can be found again as
+    [text](#variables-as-text).
+  - The report shows the values a failed run had.
+  - A generated value is rarely one that's on the page. To act on something that's
+    there, read it with a `some(...)`.
+- The rest of `where` filters inputs too. If no value passes, the run is skipped.
 - A caller passes it like any other argument: `flag(x, y, input: .mouse)`, or
   `flag(x, y, input)` to pass on its own.
-- Only enums can be inputs, because they have a fixed list of cases. A `nat`, a
-  `bool` or a `string` always has to be read from the page.
 - An invariant can't have inputs.
 
 ### Calling a behaviour
@@ -402,7 +419,7 @@ ways of doing it.
 | `click p` | Click the one element matching `p`. |
 | `right click p` | The same, with the right mouse button. |
 | `hover p` | Move the mouse over the one element matching `p`. |
-| `type text p` | Replace what's in the one field matching `p` with `text`, a string or a variable. |
+| `type text p` | Replace what's in the one field matching `p` with `text`, a string literal or a variable. |
 | `keypress .key` | Press a key. |
 | `assert cond` | Fail the test if `cond` is false. |
 | `for d in all(p) where cond { ... }` | Run the block for each set of values `d` reads from the elements matching `p`. The `where` is optional. |
@@ -440,9 +457,9 @@ keypress .enter
   element, and not disabled or read-only.
 - **It replaces what's there.** It clicks the element, selects its contents and types
   over them. `type "" p` clears it.
-- The text is a string literal or a `string` variable: a parameter, or a name from a
-  `for` or `pick`. `type desc <input />` types the value of `desc`. Any other type is
-  a compile error.
+- The text is a string literal, or a `string` or `nat` variable: a parameter, or a name
+  from a `for` or `pick`. `type desc <input />` types the value of `desc`, and a `nat` is
+  typed as its digits. Any other type is a compile error.
 - A line break in a variable's value is typed as `.enter`.
 - Every character is a real key press. The element keeps the focus afterwards, so a
   `keypress` goes to it.
@@ -570,7 +587,7 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 
 `npx tsx src/cli.ts app.spec app.html [--runs N] [--concurrency N]`
 
-- Every behaviour in the spec file (and every case of its [inputs](#inputs)) runs
+- Every behaviour in the spec file (and every case of its enum [inputs](#inputs)) runs
   against the one generated app, 20 times by default, starting from whatever page
   it renders when it loads.
 - **Each run reloads the page.** Runs are independent. To reach later states, a
@@ -613,7 +630,7 @@ conditions, commands, behaviours), which `src/runtime.ts` interprets.
   - reusing a name,
   - reading values back through a pattern that computes with its parameters
     (`x - 1`),
-  - a missing candidate `some(...)`.
+  - parameters that come from the page, but not from one `some(...)`.
 
   Errors report `file:line`.
 - Every command records the spec line it came from, for error messages.
@@ -676,7 +693,7 @@ starts instead.
 
 ## Open
 
-- Other actions (`type`, ...), and the inputs they would need.
+- Generated values that can be repeated from a seed, and simpler ones for a failure.
 - Other keys for `keypress` (letters, digits), and modifiers (ctrl, shift).
 - A "not" for conditions.
 - Candidates from several `some(...)` clauses: today one has to read every

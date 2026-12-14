@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFileSync } from 'node:fs'
+import fc from 'fast-check'
 import type { Locator, Page } from 'playwright'
 import { display, type PNode } from './pattern.ts'
 
@@ -93,6 +94,23 @@ export const isKey = (name: string): name is Key => Object.hasOwn(KEYS, name)
 
 // ---- behaviours -------------------------------------------------------------
 
+/** The values a run can get for a parameter that isn't read from the page. */
+export const GENERATORS = {
+  nat: fc.nat(),
+  bool: fc.boolean(),
+  // text as a page shows it, or it couldn't be found again: not empty, and no spaces to drop.
+  // longer than fast-check's default, which rarely finds an app that doesn't escape its HTML
+  string: fc
+    .string({ minLength: 1, size: 'medium' })
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s !== ''),
+}
+
+export type Generated = { name: string; type: keyof typeof GENERATORS }
+
+const generate = (params: Generated[]): Values =>
+  Object.fromEntries(params.map(({ name, type }) => [name, fc.sample<unknown>(GENERATORS[type], 1)[0]]))
+
 export type Behaviour = {
   kind: 'behaviour'
   name: string
@@ -100,8 +118,10 @@ export type Behaviour = {
   node: PNode
   /** the line `node` comes from */
   where: Where
-  /** every combination of the values that don't come from the page (one empty combination if they all do) */
+  /** every combination of its enum inputs (one empty combination if it has none) */
   cases: Record<string, string>[]
+  /** its other inputs: each run gets a random value for them */
+  generated: Generated[]
   /** `node` with its variables filled in */
   apply(c: Values): PNode
   build(c: Values): Command[]
@@ -238,11 +258,12 @@ function guardOf(b: Behaviour, c: Values, call?: Where): Guard[] {
 
 const describe = ({ where }: Guard) => `${where.file}:${where.line}: ${where.code}`
 
-// every value of `b`'s pattern on the page whose guard holds; picks one at random
+// every value of `b`'s pattern on the page (with generated values for what it doesn't read)
+// whose guard holds; picks one at random
 async function choose(b: Behaviour, cases = b.cases): Promise<Values> {
   const found = await findAll(b.node, b.where)
   if (!found.length) throw new Skip(`nothing on the page matches ${display(b.node)}`)
-  const all = found.flatMap((c) => cases.map((inputs) => ({ ...c, ...inputs })))
+  const all = found.flatMap((c) => cases.map((inputs) => ({ ...c, ...inputs, ...generate(b.generated) })))
   const guards = all.map((c) => guardOf(b, c))
   const ok = await holds(guards.flat().map((g) => g.cond))
   const enabled: Values[] = []

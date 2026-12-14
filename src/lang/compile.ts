@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
 import { display, isVar, varsOf, type Any, type Kind, type PNode, type Range, type Text, type Value, type Var } from '../pattern.ts'
-import { isKey, KEYS, type Behaviour, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
+import { isKey, KEYS, type Behaviour, type Generated, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
 import { SpecSyntaxError } from './lexer.ts'
 import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Param, type Stmt } from './parser.ts'
 
@@ -301,9 +301,9 @@ class Compiler {
       }
       somes.push({ cond: c, node: n, read: new Set(varsOf(n).map((v) => v.$var)) })
     }
-    // an enum that none of them reads is an input: the runner tries each of its cases.
-    // (an invariant is about the page, so it has no inputs)
-    const inputs = d.k === 'invariant' ? [] : d.params.filter((p) => this.enums.has(p.type) && !somes.some((s) => s.read.has(p.name)))
+    // one that none of them reads is an input: the runner tries each case of an enum, and
+    // generates a value of any other type. (an invariant is about the page, so it has no inputs)
+    const inputs = d.k === 'invariant' ? [] : d.params.filter((p) => !somes.some((s) => s.read.has(p.name)))
     const fromPage = d.params.filter((p) => !inputs.includes(p))
     // the first one that reads every other parameter lists the candidates
     const found = somes.find((s) => fromPage.every((p) => s.read.has(p.name)))
@@ -314,22 +314,24 @@ class Compiler {
       )
 
     const scope = (c: Record<string, unknown>): Scope => new Map(d.params.map((p) => [p.name, this.fromPage(p, c[p.name])]))
-    const cases = inputs.reduce<Record<string, string>[]>(
+    const cases = inputs.filter((p) => this.enums.has(p.type)).reduce<Record<string, string>[]>(
       (all, p) => all.flatMap((c) => this.enums.get(p.type)!.cases.map((name) => ({ ...c, [p.name]: name }))),
       [{}],
     )
+    const generated = inputs.filter((p) => !this.enums.has(p.type)).map((p) => ({ name: p.name, type: p.type }) as Generated)
     const node: PNode = found?.node ?? { tags: [], attrs: [], texts: [], children: [] }
-    return { source: found?.cond, node, scope, cases }
+    return { source: found?.cond, node, scope, cases, generated }
   }
 
   behaviour(d: BehaviourDecl): Behaviour {
-    const { source, node, scope, cases } = this.candidates(d)
+    const { source, node, scope, cases, generated } = this.candidates(d)
     return {
       kind: 'behaviour',
       name: d.name,
       node,
       where: this.where(source?.line ?? d.line),
       cases,
+      generated,
       apply: (c) => (source ? this.pattern(source.pattern, scope(c)) : node),
       build: (c) => {
         const s = scope(c)
@@ -415,8 +417,8 @@ class Compiler {
         return [{ kind: 'press', name: st.button, node: this.pattern(st.pattern, s), where }]
       case 'type': {
         const text = this.expr(st.text, s)
-        if (typeof text !== 'string') throw new SpecError(`type needs a string, got ${this.describe(text)}`, st.line)
-        return [{ kind: 'type', text, node: this.pattern(st.pattern, s), where }]
+        if (typeof text !== 'string' && typeof text !== 'number') throw new SpecError(`type needs a string or a nat, got ${this.describe(text)}`, st.line)
+        return [{ kind: 'type', text: String(text), node: this.pattern(st.pattern, s), where }]
       }
       case 'keypress':
         if (!isKey(st.key)) throw new SpecError(`unknown key \`.${st.key}\`: the keys are ${Object.keys(KEYS).map((k) => `.${k}`).join(', ')}`, st.line)
