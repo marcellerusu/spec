@@ -90,7 +90,7 @@ behaviour flag_around(x: nat, y: nat)
 
 ## Types
 
-Values read from the page are converted to the declared type (`"3"` → `3`). A
+Values read from the page (attributes, or an element's [text](#variables-as-text)) are converted to the declared type (`"3"` → `3`). A
 value that doesn't convert doesn't match.
 
 - `nat`: a non-negative integer. `"-1"`, `"1.5"` and `"abc"` all fail to convert.
@@ -102,6 +102,11 @@ value that doesn't convert doesn't match.
     be negative, and just doesn't match.
 - `bool`: the page value must be exactly `"true"` or `"false"`. A missing or
   empty attribute is invalid and never matches.
+- `string`: the attribute's value exactly as it is, with case and spaces kept. Any
+  value converts, also an empty one. A missing attribute never matches.
+  - Read from text, spaces around it are dropped and several in a row count as one.
+  - It can be [typed](#type).
+  - If the possible values are known, prefer an enum: its cases are checked.
 - `enum`: see below.
 
 ### Enums
@@ -156,8 +161,8 @@ A JSX-like literal is **data**: a description of one element.
     number or a range.
 - Ranges only appear as attribute values. They are never passed as arguments
   to a pattern, so a `nat` parameter always holds a `nat`.
-- **Children** are other literals, text, or a pattern in braces:
-  `<div>{cell(x, y, _, _)}</div>`.
+- **Children** are other literals, text, or a pattern or a variable in braces:
+  `<div>{cell(x, y, _, _)}</div>`, `<b>{desc}</b>`.
   - **Nesting means descendant, not direct child.** `<a><b/></a>` matches
     `<a><c><b/></c></a>`, the same way CSS's descendant combinator works.
   - A pattern with no children says nothing about the element's contents.
@@ -167,6 +172,39 @@ A JSX-like literal is **data**: a description of one element.
   - `<button>Save</button>` matches `<button><i></i> Save</button>` and
     `<button><b>Save</b> (3)</button>`, but not `<button>Save as</button>`.
   - Text containing `{` or `<` goes in a string: `<p>{"a < b"}</p>`.
+
+#### Variables as text
+
+```
+pattern item(desc: string, checked: bool) is
+  <any role="listitem">
+    <any>{desc}</any>
+    <any role="checkbox" aria-checked={checked} />
+  </any>
+```
+
+`{desc}` is the **whole text of the element it's in**, so what the user already sees
+doesn't have to be repeated in an attribute.
+
+- Spaces and line breaks count as they do for other text. An element without any text
+  never matches.
+- It's stricter than text written out, which can also be the text of something inside
+  the element: with `desc` being `"Save"`, `<button>{desc}</button>` doesn't match
+  `<button><b>Save</b> (3)</button>`. So an element is found again by what was read from it.
+- It works for every type: `<any role="status">{count}</any>` reads a `nat`. Text
+  that doesn't convert doesn't match.
+- **Reading has to give one answer.** In `<li><b>milk</b><button>x</button></li>`,
+  `<li><any>{desc}</any></li>` could read `milk` or `x`, so the run fails. Say which
+  element is meant: `<li><b>{desc}</b></li>`.
+  - Elements with the same text (`<p><b>milk</b></p>`) are one answer.
+  - It's also fine if the other values read tell them apart, e.g.
+    `<ul><li data-id={id}>{desc}</li></ul>`.
+- Only elements are read: `<li><any>{desc}</any></li>` doesn't see the `milk` in
+  `<li>milk <button>x</button></li>`. It needs an element of its own.
+- It can't be mixed with other text: `<p>{n} items left</p>` is an error. Neither can
+  it be computed (`{n - 1}`).
+- If a variable and a pattern without parameters have the same name, `{name}` is an
+  error.
 
 ### What a match is
 
@@ -248,7 +286,8 @@ pattern b is a & <div><div /></div>
 Matching a pattern against the page can also fill in its parameters. That's where
 a behaviour's values come from, and the names in a `for` or `pick`.
 
-- A parameter can only be read back if it goes **straight to an attribute**.
+- A parameter can only be read back if it goes **straight to an attribute or
+  text**.
   `around` uses `x - 1`, so it can't be used to read values. That's why `expand`
   and `flag_around` read through `cell`.
 - A parameter used in several places must have the **same value** in all of them
@@ -301,7 +340,7 @@ If no candidate passes, the run is skipped, and the skip says which `where`
 clause failed most often.
 
 **Where candidates come from:** a `some(...)` in the `where` whose pattern puts
-every parameter (except [inputs](#inputs)) straight into an attribute, e.g.
+every parameter (except [inputs](#inputs)) straight into an attribute or text, e.g.
 `some(cell(x, y, state: .init, _))`. The first one that does lists the
 candidates, and the rest of `where` filters them. If there isn't one, it's an
 error.
@@ -334,8 +373,8 @@ ways of doing it.
   in every combination.
 - A caller passes it like any other argument: `flag(x, y, input: .mouse)`, or
   `flag(x, y, input)` to pass on its own.
-- Only enums can be inputs, because they have a fixed list of cases. A `nat` or a
-  `bool` always has to be read from the page.
+- Only enums can be inputs, because they have a fixed list of cases. A `nat`, a
+  `bool` or a `string` always has to be read from the page.
 - An invariant can't have inputs.
 
 ### Calling a behaviour
@@ -363,7 +402,7 @@ ways of doing it.
 | `click p` | Click the one element matching `p`. |
 | `right click p` | The same, with the right mouse button. |
 | `hover p` | Move the mouse over the one element matching `p`. |
-| `type "text" p` | Replace what's in the one field matching `p` with `text`. |
+| `type text p` | Replace what's in the one field matching `p` with `text`, a string or a variable. |
 | `keypress .key` | Press a key. |
 | `assert cond` | Fail the test if `cond` is false. |
 | `for d in all(p) where cond { ... }` | Run the block for each set of values `d` reads from the elements matching `p`. The `where` is optional. |
@@ -401,12 +440,15 @@ keypress .enter
   element, and not disabled or read-only.
 - **It replaces what's there.** It clicks the element, selects its contents and types
   over them. `type "" p` clears it.
-- The text is always a string literal.
+- The text is a string literal or a `string` variable: a parameter, or a name from a
+  `for` or `pick`. `type desc <input />` types the value of `desc`. Any other type is
+  a compile error.
+- A line break in a variable's value is typed as `.enter`.
 - Every character is a real key press. The element keeps the focus afterwards, so a
   `keypress` goes to it.
 - It's **one action**: the runner waits for the page to settle, and checks the
   invariants, once the whole text is typed, not after each character.
-- Patterns see attributes, not what's in a field. Assert on what the app does
+- Patterns see attributes and text, not what's in a field. Assert on what the app does
   with the text.
 
 ### `keypress`
@@ -427,15 +469,15 @@ keypress .space
 ### `for ... in all`
 
 - `all(p)` reads the page **when it's reached** (after any earlier actions) and
-  gives a list of snapshots. A snapshot holds an element's attributes at that
+  gives a list of snapshots. A snapshot holds an element's attributes and text at that
   moment. Actions in the block don't change the list.
 - `all(p)` only goes after `in`. It can't be named or passed around.
 - `for d in all(p)` reads values out of each snapshot through `d`, a pattern
   call, e.g. `for cell(x: x1, y: y1, _, _) in all(around(x, y, _, _))`.
-  - The names in `d` are **new names**, filled from the snapshot's attributes,
+  - The names in `d` are **new names**, filled from the snapshot,
     like JS `for (const { x: x1, y: y1 } of cells)`.
   - `d` may only contain new names and `_`. Filter in `all(...)` instead.
-  - Every parameter in `d` has to go straight to an attribute
+  - Every parameter in `d` has to go straight to an attribute or text
     (see [Reading values back](#reading-values-back)).
   - If a snapshot doesn't fit `d` (e.g. it's missing `data-x`), the spec fails
     at that line.
@@ -515,13 +557,13 @@ invariant cells_are_unique(x: nat, y: nat)
   `x, y` has to rename them: `for cell(x: x1, y: y1, _, _) in all(...)`.
   - This is only about variables. Patterns aren't values, so a variable and a
     pattern can have the same name: which one is meant depends on whether a
-    value or a pattern goes there.
+    value or a pattern goes there. In `<b>{name}</b>` either could, so there it's an error.
 
 ### Reserved words
 
 These can't be used as names: `enum`, `pattern`, `behaviour`, `invariant`, `is`,
 `where`, `and`, `click`, `right`, `hover`, `type`, `keypress`, `assert`, `for`, `pick`, `match`, `in`, `all`, `some`,
-`none`, `len`, `true`, `false`, `nat`, `bool`, `_`. Enum cases, tags and
+`none`, `len`, `true`, `false`, `nat`, `bool`, `string`, `_`. Enum cases, tags and
 attributes can be any of these (`Side.right`), because they're the page's words.
 
 ## Running

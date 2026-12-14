@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { chromium, selectors, type Browser, type Page } from 'playwright'
 import { compile } from '../src/lang/compile.ts'
-import { ENGINE, Failure, Skip, findAll, setPage, start } from '../src/runtime.ts'
+import { ENGINE, Failure, Skip, Violation, findAll, newRun, setPage, start } from '../src/runtime.ts'
 
 const HEADER = `
 pattern cell(x: nat, y: nat) is <any data-x={x} data-y={y} />
@@ -106,6 +106,26 @@ describe('reading values', () => {
   test('values are typed', async () => {
     await html(`<b data-x="1" data-y="2" data-on="true"></b><b data-x="3" data-y="4" data-on="false"></b>`)
     assert.deepEqual(await candidates(`${XY}, on: bool`, `cell(x, y) & <any data-on={on} />`), [{ x: 1, y: 2, on: true }, { x: 3, y: 4, on: false }])
+  })
+
+  test('a string is the value as it is, also when empty, but not when missing', async () => {
+    await html(`<p data-id=" A 1"></p><p data-id=""></p><p data-id="3.0"></p><p></p>`)
+    assert.deepEqual(await candidates('id: string', `<p data-id={id} />`), [{ id: ' A 1' }, { id: '' }, { id: '3.0' }])
+  })
+
+  test('a string read from the page finds its element again, whatever it contains', async () => {
+    const spec = `
+      pattern item(id: string, on: bool) is <p data-id={id} data-on={on} />
+      behaviour b(id: string) where some(item(id, _)) {
+        click item(id, on: false)
+        assert some(item(id, on: true))
+        for item(id: other, _) in all(item(_, _)) { assert some(item(id: other, _)) }
+      }`
+    for (const id of ['', 'in-progress', `"]\\ '`, 'a\nb', 'a\rb', 'a\fb', 'a\r1']) {
+      await html(`<p data-on="false" onclick="this.dataset.on = true">item</p>`)
+      await page.locator('p').evaluate((el, id) => el.setAttribute('data-id', id), id)
+      await start(compile(spec).b)
+    }
   })
 
   test('values are distinct', async () => {
@@ -217,6 +237,23 @@ describe('type', () => {
   test('presses a key for each character', async () => {
     await html(`<input onkeydown="document.body.dataset.keys = (document.body.dataset.keys ?? '') + event.key">`)
     await perform(`type "a B" <input /> assert some(<body data-keys="a B" />)`)
+  })
+
+  test('types the value of a variable: a parameter, or a name from a for or pick', async () => {
+    const spec = (body: string) => compile(`
+      pattern item(id: string) is <p data-id={id} />
+      behaviour b(id: string) where some(item(id)) { ${body} }
+      behaviour parent() { pick item(id: p) in all(item(_)) b(id: p) }`)
+    const typed = (value: string) => `assert some(<body data-q={${value}} />)`
+    for (const [body, name] of [
+      [`type id <input /> ${typed('id')}`, 'b'],
+      [`type id <input /> ${typed('id')}`, 'parent'],
+      [`for item(id: i) in all(item(_)) { type i <input /> ${typed('i')} }`, 'b'],
+      [`pick item(id: i) in all(item(_)) type i <input /> ${typed('i')}`, 'b'],
+    ]) {
+      await html(`<p data-id='a "B" 1'></p><p data-id=""></p><input value="old" oninput="document.body.dataset.q = this.value">`)
+      await start(spec(body)[name])
+    }
   })
 
   test('keeps the focus, so enter submits', async () => {
@@ -334,5 +371,79 @@ describe('where', () => {
     await html(`<button data-x="1" data-y="0" data-state="init" onclick="this.dataset.state = 'flagged'"></button>`)
     const { parent } = compile(HEADER + `behaviour child${XY} & open) {} behaviour parent${XY}) { click cell(x, y) child(x, y) }`)
     await assert.rejects(start(parent), failure(/the `where` of child doesn't hold/))
+  })
+})
+
+describe('variables as text', () => {
+  const ITEM = `pattern item(desc: string, done: bool) is <li><span>{desc}</span><any aria-checked={done} /></li>`
+  const li = (desc: string, rest = '') =>
+    `<li><span>${desc}</span><i aria-checked="false" onclick="this.setAttribute('aria-checked', true)">.</i>${rest}</li>`
+  const read = (params: string, pattern: string) =>
+    findAll(compile(`${ITEM} behaviour b(${params}) where some(${pattern}) {}`).b.node)
+  const run = (src: string) => start(compile(`${ITEM} ${src}`).b)
+
+  test('are the whole text of the element, with spaces squashed, and never empty', async () => {
+    await html(li(' buy \n <b>oat</b>  milk ') + li('eggs') + li(' '))
+    assert.deepEqual(await read('desc: string, done: bool', 'item(desc, done)'), [{ desc: 'buy oat milk', done: false }, { desc: 'eggs', done: false }])
+  })
+
+  test('find the element they were read from, and only that one', async () => {
+    for (const desc of ['milk', ' a \n b ', '"]\\ &lt;i>', '3.0']) {
+      await html(li(desc) + li(`<b>${desc}</b> (3)`))
+      await run(`behaviour b() {
+        for item(desc: d, _) in all(item(_, _)) { assert len(item(desc: d, _)) == 1 }
+        pick item(desc: p, _) in all(item(_, done: false))
+        assert some(item(desc: p, done: false))
+      }`)
+    }
+  })
+
+  test('work in where, for, pick, calls, and in a literal in a body', async () => {
+    await html(li('milk') + li('eggs'))
+    await run(`
+      behaviour known(desc: string) where some(item(desc, _)) { assert some(<span>{desc}</span>) and none(<i>{desc}</i>) }
+      behaviour b(desc: string) where some(item(desc, done: false)) {
+        for item(desc: d, _) in all(item(_, _)) { known(desc: d) }
+        pick item(desc: p, _) in all(item(_, _)) where none(<b>{p}</b>)
+        known(desc: p)
+      }`)
+  })
+
+  test('convert to their type', async () => {
+    await html(`<p>3</p><p> 04 </p><p>x</p><p>-1</p><p></p><p>true</p><p>on</p>`)
+    assert.deepEqual(await read('n: nat', '<p>{n}</p>'), [{ n: 3 }, { n: 4 }])
+    assert.deepEqual(await read('n: bool', '<p>{n}</p>'), [{ n: true }])
+    assert.deepEqual(await findAll(compile(`enum E { on, off } behaviour b(e: E) where some(<p>{e}</p>) {}`).b.node), [{ e: 'on' }])
+    await run(`pattern p(n: nat) is <p>{n}</p> behaviour b() { assert len(p(_)) == 2 and some(p(n: 4)) and none(p(n: 5)) }`)
+  })
+
+  test('have to agree with an attribute that has the same variable', async () => {
+    await html(`<p data-d="a">a</p><p data-d="b">c</p><p data-d=" d ">d</p>`)
+    assert.deepEqual(await read('d: string', '<p data-d={d}>{d}</p>'), [{ d: 'a' }, { d: ' d ' }])
+  })
+
+  test('reading fails when one element gives several', async () => {
+    const any = '<li><any>{desc}</any></li>'
+    await html('<li><p><b>milk</b></p><input type="checkbox"></li>')
+    assert.deepEqual(await read('desc: string', any), [{ desc: 'milk' }])
+    await html('<li><b>milk</b><button>x</button></li>')
+    await assert.rejects(read('desc: string', any), failure(/`desc` could be "milk" or "x" in one element matching <li><any>{desc}<\/any><\/li>: make the pattern more specific/))
+    assert.deepEqual(await read('desc: string', '<li><b>{desc}</b></li>'), [{ desc: 'milk' }])
+    const p = `pattern p(desc: string) is ${any}`
+    for (const body of ['for p(desc: d) in all(p(_)) {}', 'pick p(desc: d) in all(p(_))'])
+      await assert.rejects(run(`${p} behaviour b() { ${body} }`), failure(/could be "milk" or "x"/))
+    // searching isn't reading
+    await run(`${p} behaviour b() { assert some(p(desc: "milk")) and some(p(_)) }`)
+  })
+
+  test('several are fine when an attribute tells them apart', async () => {
+    await html('<ul><li data-id="1">a</li><li data-id="2">b</li></ul>')
+    assert.deepEqual(await read('id: nat, d: string', '<ul><li data-id={id}>{d}</li></ul>'), [{ id: 1, d: 'a' }, { id: 2, d: 'b' }])
+  })
+
+  test('an invariant that reads several fails, not the behaviour', async () => {
+    await html('<li><b>milk</b><button>x</button></li>')
+    const { b, i } = compile(`behaviour b() {} invariant i(d: string) where some(<li><any>{d}</any></li>) { assert some(<li>{d}</li>) }`)
+    await assert.rejects(start(b, newRun([i])), (e) => e instanceof Violation && /`d` could be .* on page load/.test(e.broken[0].failure.message) && e.broken[0].failure.where?.line === 1)
   })
 })

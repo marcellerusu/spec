@@ -98,6 +98,8 @@ export type Behaviour = {
   name: string
   /** lists the candidates on the page: its variables are the behaviour's values */
   node: PNode
+  /** the line `node` comes from */
+  where: Where
   /** every combination of the values that don't come from the page (one empty combination if they all do) */
   cases: Record<string, string>[]
   /** `node` with its variables filled in */
@@ -121,6 +123,8 @@ export type Invariant = {
   kind: 'invariant'
   name: string
   node: PNode
+  /** the line `node` comes from */
+  where: Where
   /** `body` may only contain commands that read the page */
   build(c: Values): { guard: Cond[]; body: Command[] }
 }
@@ -129,7 +133,8 @@ export type Invariant = {
 async function checkInvariants(when: string): Promise<void> {
   const { invariants, checks } = current()
   if (!invariants.length) return
-  const bindings = await findEach(invariants.map((inv) => inv.node))
+  const reads = await findEach(invariants.map((inv) => inv.node))
+  const bindings = reads.map((r) => ('found' in r ? r.found : []))
   const built = invariants.map((inv, n) => bindings[n].map((c) => ({ c, ...inv.build(c) })))
   const ok = await holds(built.flat().flatMap(({ guard, body }) => [...guard, ...condsOf(body)]))
   const broken: Violation['broken'] = []
@@ -150,6 +155,12 @@ async function checkInvariants(when: string): Promise<void> {
         failure = new Failure(`${e.message} ${when}`, e.where)
         failure.trail.push({ name: inv.name, c })
       }
+    }
+    const read = reads[n]
+    if ('ambiguous' in read) {
+      const e = ambiguous(read, inv.node, inv.where)
+      failure = new Failure(`${e.message} ${when}`, e.where)
+      failure.trail.push({ name: inv.name, c: {} })
     }
     if (failure) broken.push({ invariant: inv, failure })
     else checks.push({ invariant: inv, applied })
@@ -182,10 +193,18 @@ export const start = (b: Behaviour, run = newRun(), inputs?: Record<string, stri
   await enter(b, await choose(b, inputs && [inputs]))
 })
 
-export const findAll = async (node: PNode): Promise<Values[]> => (await findEach([node]))[0]
+export const findAll = async (node: PNode, where?: Where): Promise<Values[]> => {
+  const [read] = await findEach([node])
+  if ('ambiguous' in read) throw ambiguous(read, node, where)
+  return read.found
+}
 
-// `findAll` for several patterns, in one round trip
-const findEach = (nodes: PNode[]): Promise<Values[][]> => page().evaluate(`${JSON.stringify(nodes)}.map((${ENGINE}).findAll)`)
+type Ambiguous = { ambiguous: { name: string; values: unknown[] } }
+const ambiguous = ({ ambiguous: { name, values } }: Ambiguous, node: PNode, where?: Where) =>
+  new Failure(`\`${name}\` could be ${values.map((v) => JSON.stringify(v)).join(' or ')} in one element matching ${display(node)}: make the pattern more specific`, where)
+
+// what `findAll` reads, for several patterns in one round trip
+const findEach = (nodes: PNode[]): Promise<({ found: Values[] } | Ambiguous)[]> => page().evaluate(`${JSON.stringify(nodes)}.map((${ENGINE}).findAll)`)
 
 // evaluates many conditions in one round trip
 async function holds(conds: Cond[]): Promise<boolean[]> {
@@ -221,7 +240,7 @@ const describe = ({ where }: Guard) => `${where.file}:${where.line}: ${where.cod
 
 // every value of `b`'s pattern on the page whose guard holds; picks one at random
 async function choose(b: Behaviour, cases = b.cases): Promise<Values> {
-  const found = await findAll(b.node)
+  const found = await findAll(b.node, b.where)
   if (!found.length) throw new Skip(`nothing on the page matches ${display(b.node)}`)
   const all = found.flatMap((c) => cases.map((inputs) => ({ ...c, ...inputs })))
   const guards = all.map((c) => guardOf(b, c))
@@ -364,7 +383,7 @@ async function exec(cmd: Command): Promise<void> {
     case 'keypress':
       return act(`keypress .${cmd.key}`, cmd.where, () => page().keyboard.press(KEYS[cmd.key]))
     case 'forAll': {
-      const bindings = await findAll(cmd.node)
+      const bindings = await findAll(cmd.node, cmd.where)
       const bodies = bindings.map((b) => cmd.body(b))
       const inside = <T>(b: Values, f: () => T): T => {
         try {
@@ -384,7 +403,7 @@ async function exec(cmd: Command): Promise<void> {
       return
     }
     case 'pick': {
-      const bindings = await findAll(cmd.node)
+      const bindings = await findAll(cmd.node, cmd.where)
       const guards = bindings.map((b) => cmd.guard(b))
       const ok = await holds(guards.flat())
       let k = 0

@@ -7,7 +7,7 @@
 
 import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
-import { display, isVar, varsOf, type Any, type Kind, type PNode, type Range, type Value, type Var } from '../pattern.ts'
+import { display, isVar, varsOf, type Any, type Kind, type PNode, type Range, type Text, type Value, type Var } from '../pattern.ts'
 import { isKey, KEYS, type Behaviour, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
 import { SpecSyntaxError } from './lexer.ts'
 import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Param, type Stmt } from './parser.ts'
@@ -105,15 +105,15 @@ class Compiler {
   // ---- types ----------------------------------------------------------------
 
   kind(p: Param): { kind: Kind; cases?: string[] } {
-    if (p.type === 'nat' || p.type === 'bool') return { kind: p.type }
+    if (p.type === 'nat' || p.type === 'bool' || p.type === 'string') return { kind: p.type }
     const e = this.enums.get(p.type)
     if (e) return { kind: 'enum', cases: e.cases }
-    throw new SpecError(`unknown type \`${p.type}\` (expected nat, bool or an enum)`, p.line)
+    throw new SpecError(`unknown type \`${p.type}\` (expected nat, bool, string or an enum)`, p.line)
   }
 
   standIns(params: Param[]): Record<string, unknown> {
     return Object.fromEntries(
-      params.map((p) => [p.name, p.type === 'nat' ? 0 : p.type === 'bool' ? false : this.enums.get(p.type)!.cases[0]]),
+      params.map((p) => [p.name, p.type === 'nat' ? 0 : p.type === 'bool' ? false : p.type === 'string' ? '' : this.enums.get(p.type)!.cases[0]]),
     )
   }
 
@@ -145,6 +145,8 @@ class Compiler {
       if (!this.dry && (!Number.isInteger(v) || v < 0)) throw new NotNat(bad().message, line)
     } else if (p.type === 'bool') {
       if (typeof v !== 'boolean') throw bad()
+    } else if (p.type === 'string') {
+      if (typeof v !== 'string') throw bad()
     } else if (!(v instanceof EnumVal) || v.type !== p.type) throw bad()
   }
 
@@ -256,14 +258,20 @@ class Compiler {
       if (attrs.has(a.name)) throw new SpecError(`attribute \`${a.name}\` is written twice`, a.line)
       attrs.set(a.name, a.value ? this.attr(this.expr(a.value, vars), a.value.line) : { $present: true })
     }
-    const texts: string[] = []
+    const texts: PNode['texts'] = []
     const children: PNode[] = []
     for (const c of el.children)
       if (c.k === 'str') {
         const text = c.v.replace(/\s+/g, ' ').trim()
         if (!text) throw new SpecError(`text in a literal can't be empty`, c.line)
         texts.push(text)
+      } else if (c.k === 'name' && vars.has(c.name)) {
+        if (this.patterns.get(c.name)?.params.length === 0)
+          throw new SpecError(`\`{${c.name}}\` could be the variable or the pattern \`${c.name}\`: rename one of them`, c.line)
+        texts.push({ $text: this.attr(vars.get(c.name)!, c.line) as Text['$text'] })
       } else children.push(this.pattern(c, vars))
+    if (texts.length > 1 && texts.some((t) => typeof t !== 'string'))
+      throw new SpecError(`a variable is the whole text of <${el.tag}>, so it can't be mixed with other text`, el.line)
     return { tags: el.tag === 'any' ? [] : [el.tag], attrs: [...attrs], texts, children }
   }
 
@@ -301,7 +309,7 @@ class Compiler {
     const found = somes.find((s) => fromPage.every((p) => s.read.has(p.name)))
     if (fromPage.length && !found)
       throw new SpecError(
-        `${d.k} \`${d.name}\` needs a \`where some(...)\` whose pattern takes every parameter (${fromPage.map((p) => p.name).join(', ')}) straight into an attribute, so the runner can find values on the page`,
+        `${d.k} \`${d.name}\` needs a \`where some(...)\` whose pattern takes every parameter (${fromPage.map((p) => p.name).join(', ')}) straight into an attribute or text, so the runner can find values on the page`,
         d.line,
       )
 
@@ -320,6 +328,7 @@ class Compiler {
       kind: 'behaviour',
       name: d.name,
       node,
+      where: this.where(source?.line ?? d.line),
       cases,
       apply: (c) => (source ? this.pattern(source.pattern, scope(c)) : node),
       build: (c) => {
@@ -339,6 +348,7 @@ class Compiler {
       kind: 'invariant',
       name: d.name,
       node,
+      where: this.where(source?.line ?? d.line),
       build: (c) => {
         const s = scope(c)
         return { guard: d.where.filter((w) => w !== source).map((w) => this.cond(w, s)), body: this.block(d.body, s) }
@@ -403,8 +413,11 @@ class Compiler {
     switch (st.k) {
       case 'press':
         return [{ kind: 'press', name: st.button, node: this.pattern(st.pattern, s), where }]
-      case 'type':
-        return [{ kind: 'type', text: st.text, node: this.pattern(st.pattern, s), where }]
+      case 'type': {
+        const text = this.expr(st.text, s)
+        if (typeof text !== 'string') throw new SpecError(`type needs a string, got ${this.describe(text)}`, st.line)
+        return [{ kind: 'type', text, node: this.pattern(st.pattern, s), where }]
+      }
       case 'keypress':
         if (!isKey(st.key)) throw new SpecError(`unknown key \`.${st.key}\`: the keys are ${Object.keys(KEYS).map((k) => `.${k}`).join(', ')}`, st.line)
         return [{ kind: 'keypress', key: st.key, where }]
@@ -477,7 +490,7 @@ class Compiler {
       read = this.call(r.name, args, asVars, r.line)
     } catch (e) {
       if (e instanceof SpecError && e.message.startsWith('a value read from the page'))
-        throw new SpecError(`\`${r.name}\` computes with its parameters, so it can't read values back: read through a pattern that puts each parameter straight into an attribute`, r.line)
+        throw new SpecError(`\`${r.name}\` computes with its parameters, so it can't read values back: read through a pattern that puts each parameter straight into an attribute or text`, r.line)
       throw e
     }
 

@@ -3,11 +3,12 @@
 //   node = { tags, attrs, texts, children }
 //   - tags:     [] means <any>
 //   - attrs:    [name, value] constraints, all must hold
-//   - texts:    each must be the whole text of the element, or of something inside it
+//   - texts:    a string must be the whole text of the element, or of something inside it;
+//               a `$text` (a variable in the spec) is the whole text of the element itself
 //   - children: each must match some descendant (not necessarily a direct child)
 
 /** The type of a parameter (an enum carries its cases). */
-export type Kind = 'nat' | 'bool' | 'enum'
+export type Kind = 'nat' | 'bool' | 'string' | 'enum'
 
 export type Var = { $var: string; kind: Kind; cases?: string[] }
 /** `lo..hi`, or `lo..=hi` when it's inclusive. */
@@ -17,12 +18,15 @@ export type Any = { $any: Kind; cases?: string[] }
 /** The attribute is there, whatever its value. */
 export type Present = { $present: true }
 export type Value = string | number | Var | Range | Any | Present
-export type PNode = { tags: string[]; attrs: [string, Value][]; texts: string[]; children: PNode[] }
+/** The element's whole text, as a value. Stricter than a string, so what's read is what's found again. */
+export type Text = { $text: Exclude<Value, Range | Present> }
+export type PNode = { tags: string[]; attrs: [string, Value][]; texts: (string | Text)[]; children: PNode[] }
 
 export const isVar = (v: unknown): v is Var => typeof v === 'object' && v !== null && '$var' in v
 
 export const varsOf = (node: PNode): Var[] => [
   ...node.attrs.map(([, v]) => v).filter(isVar),
+  ...node.texts.map((t) => (typeof t === 'string' ? t : t.$text)).filter(isVar),
   ...node.children.flatMap(varsOf),
 ]
 
@@ -38,6 +42,6 @@ const fmt = (v: Exclude<Value, Present>): string =>
 export function display(node: PNode): string {
   const tag = node.tags.length ? node.tags.join('&') : 'any'
   const attrs = node.attrs.map(([k, v]) => (typeof v === 'object' && '$present' in v ? ` ${k}` : ` ${k}=${fmt(v)}`)).join('')
-  const inside = [...node.texts, ...node.children.map(display)]
+  const inside = [...node.texts.map((t) => (typeof t !== 'string' ? (typeof t.$text === 'string' ? `{${fmt(t.$text)}}` : fmt(t.$text)) : t)), ...node.children.map(display)]
   return inside.length ? `<${tag}${attrs}>${inside.join('')}</${tag}>` : `<${tag}${attrs} />`
 }

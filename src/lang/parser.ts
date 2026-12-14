@@ -40,7 +40,7 @@ export type Cond = Pos &
 export type Stmt = Pos &
   (
     | { k: 'press'; button: 'click' | 'right click' | 'hover'; pattern: Expr }
-    | { k: 'type'; text: string; pattern: Expr }
+    | { k: 'type'; text: Expr; pattern: Expr } // text: a string literal, or a name
     | { k: 'keypress'; key: string }
     | { k: 'assert'; conds: Cond[] }
     | { k: 'for'; read: Expr; all: Expr; where: Cond[]; body: Stmt[] } // for read in all(all)
@@ -60,7 +60,7 @@ export type Decl = Pos &
 // tags and attributes can: they're the page's words, and can't be confused with these.
 const KEYWORDS = new Set(
   ('enum pattern behaviour invariant is where and click right hover type keypress assert for pick match in all some none len ' +
-    'true false nat bool _').split(' '),
+    'true false nat bool string _').split(' '),
 )
 
 export function parse(src: string): Decl[] {
@@ -185,9 +185,9 @@ export function parse(src: string): Decl[] {
     if (maybe('hover')) return { k: 'press', button: 'hover', pattern: expr(), line }
     if (maybe('type')) {
       const text = peek()
-      if (text.t !== 'str') return err(`expected the text to type, e.g. type "hello" <input />, found ${show(text)}`)
-      i++
-      return { k: 'type', text: text.v, pattern: expr(), line }
+      if (text.t !== 'str' && (text.t !== 'ident' || KEYWORDS.has(text.v)))
+        err(`expected the text to type (a string or a variable), e.g. type "hello" <input />, found ${show(text)}`)
+      return { k: 'type', text: typedText(), pattern: expr(), line }
     }
     if (maybe('keypress')) {
       if (!is('.')) err(`expected a key, e.g. .space, found ${show(peek())}`)
@@ -216,6 +216,12 @@ export function parse(src: string): Decl[] {
       return { k: 'call', name: t.v as string, args: list(')', arg), line }
     }
     return err(`expected a statement, found ${show(t)}`)
+  }
+
+  // a string or a name. Not `primary`: in `type x (p & q)`, `x (` isn't a call
+  function typedText(): Expr {
+    const t = toks[i++]
+    return t.t === 'str' ? { k: 'str', v: t.v, line: t.line } : { k: 'name', name: t.v as string, line: t.line }
   }
 
   // `d in all(p) where cond`, after `for` or `pick`
@@ -344,14 +350,16 @@ export function parse(src: string): Decl[] {
     return { tag, attrs, children, line: start.line }
   }
 
-  // a literal, text, or `{...}` around a pattern or a string
+  // a literal, text, or `{...}` around a pattern, a string or a variable
   function child(): Expr {
     const t = peek()
     const line = t.line
     if (t.t === 'text') return i++, { k: 'str', v: t.v, line }
     if (is('<')) return { k: 'jsx', el: jsx(), line }
     eat('{')
-    const e = peek().t === 'str' ? expr() : patternOnly(expr)
+    const inner = peek()
+    const e = expr()
+    if (e.k !== 'str' && !isPatternLike(e)) err(`expected a pattern, a string or a variable in {...}, found ${show(inner)}`, inner)
     eat('}')
     return e
   }

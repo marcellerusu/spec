@@ -54,6 +54,25 @@ describe('compile errors', () => {
   test('types are checked at calls', () =>
     fails(`behaviour b(x: nat, y: nat) where some(cell(x, y, _, mine: 1)) {}`, /`mine` is a bool, got 1/))
 
+  test('a string only takes strings, and only strings are strings', () => {
+    const P = `pattern item(id: string) is <any data-id={id} />`
+    fails(`${P} behaviour b() { click item(id: 1) }`, /`id` is a string, got 1/)
+    fails(`${P} behaviour b() { click item(id: State.open) }`, /`id` is a string, got State\.open/)
+    fails(`${P} behaviour b(x: nat) where some(<any data-x={x} />) { click item(id: x) }`, /`id` is a string/)
+    fails(`behaviour b() { click cell(x: "1", _, _, _) }`, /`x` is a nat, got "1"/)
+    fails(`behaviour b(id: string) {}`, /takes every parameter \(id\)/)
+    fails(`pattern string is <any />`, /`string` is a reserved word/)
+  })
+
+  test('a variable as text', () => {
+    const b = (literal: string) => `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) { click ${literal} }`
+    assert.doesNotThrow(() => compile(HEADER + b(`<p>{x}<b>{y}</b></p>`)))
+    for (const mixed of [`<p>{x} left</p>`, `<p>{x}{y}</p>`, `<p>{x}{"a"}</p>`]) fails(b(mixed), /whole text of <p>, so it can't be mixed with other text/)
+    fails(b(`<p>{x - 1}</p>`), /expected a pattern, a string or a variable in {...}, found "x"/)
+    fails(b(`<p>{z}</p>`), /unknown name `z`/)
+    fails(`pattern x is <b /> ` + b(`<p>{x}</p>`), /could be the variable or the pattern `x`/)
+  })
+
   test('a behaviour needs a some(...) that reads every parameter', () =>
     fails(`behaviour b(x: nat, y: nat) where none(cell(x, y, _, _)) {}`, /needs a `where some\(...\)`/))
 
@@ -85,7 +104,7 @@ describe('compile errors', () => {
     ))
 
   test('mistakes in what a literal contains', () => {
-    fails(`pattern p is <a>{3}</a>`, /expected a pattern, found "3"/)
+    fails(`pattern p is <a>{3}</a>`, /expected a pattern, a string or a variable in {...}, found "3"/)
     fails(`pattern p is <a>\n<b>text`, /<b> is never closed/)
     fails(`pattern p is <my-a></my-b>`, /expected <\/my-a>, found <\/my-b>/)
     fails(`behaviour b() { assert some(<a>{" "}</a>) }`, /can't be empty/)
@@ -123,10 +142,17 @@ describe('compile errors', () => {
     fails(`behaviour b() { assert some(1..2) }`, /expected a pattern, got a range/)
   })
 
-  test('type needs a literal text and a target', () => {
+  test('type needs a text (a string or a variable) and a target', () => {
     assert.doesNotThrow(() => compile(HEADER + `behaviour b() { type "a" <input type="text" /> type "" cell(_, _, _, _) }`))
-    fails(`behaviour b() { type <input /> }`, /expected the text to type, e\.g\. type "hello" <input \/>, found "<"/)
-    fails(`behaviour b() { type x <input /> }`, /expected the text to type/)
+    fails(`behaviour b() { type <input /> }`, /expected the text to type \(a string or a variable\), e\.g\. type "hello" <input \/>, found "<"/)
+    fails(`behaviour b() { type 1 <input /> }`, /expected the text to type/)
+    const P = `pattern item(id: string) is <any data-id={id} /> behaviour b(id: string) where some(item(id))`
+    assert.doesNotThrow(() => compile(HEADER + `${P} { type id <input /> type id (<input /> & <any name="q" />) type id item(id) }`))
+    fails(`${P} { type nope <input /> }`, /unknown name `nope`/)
+    fails(`${P} { type where <input /> }`, /expected the text to type .*found "where"/)
+    fails(`behaviour b(x: nat) where some(<any data-x={x} />) { type x <input /> }`, /type needs a string, got 0/)
+    fails(`enum E { on, off } behaviour b(e: E) { type e <input /> }`, /type needs a string, got E\.on/)
+    fails(`pattern field is <input /> behaviour b() { type field <input /> }`, /type needs a string, got a pattern/)
     fails(`behaviour b() { type "a" }`, /expected a value, found "}"/)
     fails(`behaviour b() { type "a" "b" }`, /expected a pattern, got "b"/)
   })

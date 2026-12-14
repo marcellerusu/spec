@@ -11,10 +11,11 @@
     if (kind === 'num') return NUM.test(s) ? Number(s) : undefined
     if (kind === 'nat') return NUM.test(s) && Number.isInteger(Number(s)) && Number(s) >= 0 ? Number(s) : undefined
     if (kind === 'bool') return s === 'true' ? true : s === 'false' ? false : undefined
+    if (kind === 'string') return s
     return cases.includes(s) ? s : undefined // enum
   }
 
-  const quote = (s) => '"' + s.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ') + '"'
+  const quote = (s) => '"' + s.replace(/["\\]/g, '\\$&').replace(/[\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `) + '"'
 
   const squash = (s) => s.replace(/\s+/g, ' ').trim()
 
@@ -57,7 +58,27 @@
         b[value.$var] = v
       }
     }
-    if (!node.texts.every((text) => hasText(el, text))) return []
+    for (const text of node.texts) {
+      if (typeof text === 'string') {
+        if (!hasText(el, text)) return []
+        continue
+      }
+      const value = text.$text
+      const actual = squash(el.textContent)
+      if (!actual) return [] // no text is nothing to read
+      if (typeof value === 'string') {
+        if (squash(value) !== actual) return []
+      } else if (typeof value === 'number') {
+        if (parse('num', actual) !== value) return []
+      } else if ('$any' in value) {
+        if (parse(value.$any, actual, value.cases) === undefined) return []
+      } else {
+        const v = parse(value.kind, actual, value.cases)
+        if (v === undefined) return []
+        if (!(value.$var in b)) b[value.$var] = v
+        else if (value.kind === 'string' ? squash(b[value.$var]) !== v : b[value.$var] !== v) return []
+      }
+    }
     let results = [b]
     for (const child of node.children)
       results = results.flatMap((r) => [...el.querySelectorAll(selector(child))].flatMap((d) => match(d, child, r)))
@@ -68,16 +89,39 @@
   const matches = (root, node) =>
     [...root.querySelectorAll(selector(node))].flatMap((el) => match(el, node, {}).map((b) => ({ el, b })))
 
+  // the variables read from text, and not also from an attribute (which would say which text is meant)
+  const onlyText = (node) => {
+    const nodes = (n) => [n, ...n.children.flatMap(nodes)]
+    const names = (values) => values.filter((v) => typeof v === 'object' && '$var' in v).map((v) => v.$var)
+    const all = nodes(node)
+    const attrs = names(all.flatMap((n) => n.attrs.map(([, v]) => v)))
+    const texts = names(all.flatMap((n) => n.texts.map((t) => (typeof t === 'string' ? t : t.$text))))
+    return [...new Set(texts)].filter((name) => !attrs.includes(name))
+  }
+
   const key = (b) => JSON.stringify(Object.keys(b).sort().map((k) => [k, b[k]]))
   const decode = (body) => JSON.parse(decodeURIComponent(body))
 
   return {
     query: (root, body) => matches(root, decode(body))[0]?.el ?? null,
     queryAll: (root, body) => [...new Set(matches(root, decode(body)).map((m) => m.el))],
+    // {found: the distinct sets of values}, or {ambiguous: {name, values}} when one element
+    // gives a variable several texts, with nothing else to tell them apart
     findAll: (node) => {
+      const texts = onlyText(node)
       const seen = new Map()
-      for (const { b } of matches(document, node)) seen.set(key(b), b)
-      return [...seen.values()]
+      const perElement = new Map()
+      for (const { el, b } of matches(document, node)) {
+        seen.set(key(b), b)
+        if (!texts.length) continue
+        const rest = key(Object.fromEntries(Object.entries(b).filter(([name]) => !texts.includes(name))))
+        if (!perElement.has(el)) perElement.set(el, new Map())
+        const first = perElement.get(el).get(rest)
+        if (!first) perElement.get(el).set(rest, b)
+        const name = first && texts.find((name) => first[name] !== b[name])
+        if (name) return { ambiguous: { name, values: [first[name], b[name]] } }
+      }
+      return { found: [...seen.values()] }
     },
     // [{kind: 'some' | 'none', node} | {kind: 'fits', node, read} | {kind: 'count', l, r} | {kind: 'invalid'}] -> [boolean]
     // fits: every element matching `node` also matches `read` (read through another pattern)
