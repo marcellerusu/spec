@@ -9,12 +9,26 @@ pattern item(desc: string, checked: bool, hidden: bool) is
   </any>
 
 pattern filter(kind: Filter, active: bool) is
-  <button data-kind={kind} aria-pressed={active} />
+  <any role="radio" data-kind={kind} aria-checked={active} />
 
 invariant desc_is_unique(desc: string)
   where some(item(desc, _, _))
 {
   assert len(item(desc, _, _)) == 1
+}
+
+invariant filters_are_one_radiogroup() {
+  assert some(
+    <any role="radiogroup">
+      {filter(kind: .all, _)}
+      {filter(kind: .todo, _)}
+      {filter(kind: .done, _)}
+    </any>
+  )
+}
+
+invariant exactly_one_filter_active() {
+  assert len(filter(_, active: true)) == 1
 }
 
 invariant filter_only_shows_matched_items(kind: Filter)
