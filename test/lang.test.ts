@@ -170,6 +170,13 @@ describe('compile errors', () => {
   test('an invariant can\'t act on the page', () => {
     for (const action of ['hover <button />', 'type "a" <input />', 'keypress .space'])
       fails(`behaviour b() {} invariant i(x: nat) where some(<any data-x={x} />) { ${action} }`, /can only contain `assert`/)
+    const inv = (body: string) => `invariant i(s: State) where some(<any data-s={s} />) { ${body} }`
+    const loop = `for cell(x, _, _, _) in all(cell(_, _, _, _))`
+    assert.doesNotThrow(() => compile(HEADER + inv(`match s { .init { ${loop} { assert some(cell(x, _, _, _)) } } .open {} .flagged {} }`)))
+    // nested ones too
+    fails(inv(`${loop} { click cell(x, _, _, _) }`), /can only contain `assert`, `for` and `match`/)
+    fails(inv(`match s { .init {} .open { keypress .space } .flagged {} }`), /can only contain `assert`, `for` and `match`/)
+    fails(inv(`pick cell(x, _, _, _) in all(cell(_, _, _, _))`), /can't `pick` one match at random: use `for`/)
   })
 
   test('syntax errors give a line', () => assert.throws(() => compile('pattern p is <any', 'f.spec'), /^Error: f\.spec:1:/))

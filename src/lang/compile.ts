@@ -358,10 +358,13 @@ class Compiler {
     }
   }
 
-  // an invariant only looks at the page, and all of it is checked together
+  // an invariant only looks at the page, and holds for all of it: `pick` would check one match at random
   onlyChecks(stmts: Stmt[]) {
     for (const st of stmts)
-      if (st.k !== 'assert') throw new SpecError(`an invariant can only contain \`assert\``, st.line)
+      if (st.k === 'for') this.onlyChecks(st.body)
+      else if (st.k === 'match') for (const arm of st.arms) this.onlyChecks(arm.body)
+      else if (st.k === 'pick') throw new SpecError(`an invariant can't \`pick\` one match at random: use \`for\` to check them all`, st.line)
+      else if (st.k !== 'assert') throw new SpecError(`an invariant can only contain \`assert\`, \`for\` and \`match\``, st.line)
   }
 
   // a number that isn't a `nat` fails the run, but only if what it's used in is reached

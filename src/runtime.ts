@@ -153,30 +153,33 @@ export type Invariant = {
 async function checkInvariants(when: string): Promise<void> {
   const { invariants, checks } = current()
   if (!invariants.length) return
-  const reads = await findEach(invariants.map((inv) => inv.node))
-  const bindings = reads.map((r) => ('found' in r ? r.found : []))
+  const matches = await findEach(invariants.map((inv) => inv.node))
+  const bindings = matches.map((r) => ('found' in r ? r.found : []))
   const built = invariants.map((inv, n) => bindings[n].map((c) => ({ c, ...inv.build(c) })))
-  const ok = await holds(built.flat().flatMap(({ guard, body }) => [...guard, ...condsOf(body)]))
+  // a `for` has to read the page before its conditions are known, so a body with one runs on its own
+  const batched = (body: Command[]) => (body.every(reads) ? condsOf(body) : [])
+  const ok = await holds(built.flat().flatMap(({ guard, body }) => [...guard, ...batched(body)]))
   const broken: Violation['broken'] = []
   let k = 0
-  invariants.forEach((inv, n) => {
+  for (const [n, inv] of invariants.entries()) {
     let applied = false
     let failure: Failure | undefined
     for (const { c, guard, body } of built[n]) {
       const guards = ok.slice(k, (k += guard.length))
-      const results = ok.slice(k, (k += condsOf(body).length))
+      const results = ok.slice(k, (k += batched(body).length))
       if (failure) continue
       try {
         if (!allPass(guard, guards)) continue
         applied = true
-        replay(body, results)
+        if (body.every(reads)) replay(body, results)
+        else await execAll(body)
       } catch (e) {
         if (!(e instanceof Failure)) throw e
         failure = new Failure(`${e.message} ${when}`, e.where)
-        failure.trail.push({ name: inv.name, c })
+        failure.trail.push({ name: inv.name, c }, ...e.trail)
       }
     }
-    const read = reads[n]
+    const read = matches[n]
     if ('ambiguous' in read) {
       const e = ambiguous(read, inv.node, inv.where)
       failure = new Failure(`${e.message} ${when}`, e.where)
@@ -184,7 +187,7 @@ async function checkInvariants(when: string): Promise<void> {
     }
     if (failure) broken.push({ invariant: inv, failure })
     else checks.push({ invariant: inv, applied })
-  })
+  }
   if (broken.length) throw new Violation(broken)
 }
 

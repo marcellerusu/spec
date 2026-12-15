@@ -98,6 +98,40 @@ describe('invariants', () => {
     assert.deepEqual(get(results, 'unique').failures[0].trail, [{ name: 'unique', c: { x: 0, y: 0 } }])
   })
 
+  describe('with a `for` and a `match`', () => {
+    // `other` is batched with it, before and after, so their results can't be mixed up
+    const looping = compile(
+      HEADER +
+        `invariant before(x: nat) where some(cell(x, _, _, _)) { assert some(cell(x, _, _, _)) }
+         invariant open_has_no_mine() {
+           for cell(x, y, state, _) in all(cell(_, _, _, _)) where some(cell(x, y, _, _)) {
+             match state {
+               .init {}
+               .open { assert none(cell(x, y, _, mine: true)) }
+               .flagged {}
+             }
+           }
+         }
+         invariant after(x: nat) where some(cell(x, _, _, _)) { assert some(cell(x, _, _, _)) }
+         behaviour open(x: nat, y: nat) where some(cell(x, y, state: .init, _)) { click cell(x, y, _, _) }`,
+    )
+
+    test('hold when every match does', async () => {
+      const results = await run(looping, url(OPENS), { runs: 2 })
+      for (const name of ['before', 'open_has_no_mine', 'after']) assert.deepEqual([get(results, name).passed, get(results, name).failed], [4, 0])
+    })
+
+    test('fail when one match does not, and say which', async () => {
+      const results = await run(looping, url(`this.parentNode.lastChild.dataset.state = 'open'; this.parentNode.lastChild.dataset.isMine = true`), { runs: 2 })
+      assert.deepEqual([get(results, 'before').failed, get(results, 'after').failed], [0, 0])
+      assert.deepEqual([get(results, 'open_has_no_mine').passed, get(results, 'open_has_no_mine').failed], [2, 2])
+      assert.equal(get(results, 'open').stopped, 2)
+      const { message, trail } = get(results, 'open_has_no_mine').failures[0]
+      assert.match(message, /assert failed after click in open/)
+      assert.deepEqual(trail.slice(-2).map((t) => t.c), [{}, { x: 1, y: 0, state: 'open' }])
+    })
+  })
+
   test('mistakes', () => {
     const fails = (src: string, message: RegExp) => assert.throws(() => compile(HEADER + src), message)
     const where = `(x: nat, y: nat) where some(cell(x, y, _, _))`

@@ -550,7 +550,9 @@ invariant cells_are_unique(x: nat, y: nat)
   whichever behaviour is running.
 - It's written like a behaviour, but **`where` means every match**, not one
   picked at random.
-- The body can only contain `assert`. An invariant can't be called.
+- The body can only contain `assert`, `for` and `match`, nested in any way: it looks
+  at the page and never acts on it. There's no `pick`, which would check one match at
+  random: use a `for` to check them all. An invariant can't be called.
 - It only sees the page as it is now, so it can't compare before and after.
 - Use one for what has to hold in every state (e.g. cells are unique). It's
   stricter than an `assert` in a behaviour: it removes freedom from the app in
@@ -667,7 +669,8 @@ be checked at once:
   have all their conditions checked in one round trip, then replayed in order, so
   the reported failure is the same.
 - All invariants are checked together, in two round trips (read the matches, then
-  check their conditions).
+  check their conditions). One with a `for` takes more: the `for` reads the page
+  before its conditions are known.
 
 ### Settling
 
