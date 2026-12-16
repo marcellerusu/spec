@@ -18,7 +18,7 @@ Only specify what matters: the app is free to choose the rest. There are no comm
 ## Build or fix an app
 
 1. Read the whole spec. Its patterns are the contract: tags, attributes, values and nesting.
-2. Write one self-contained HTML file. **Update the DOM before each event handler returns**: the runner never waits, so timers, promises and most frameworks are too late. Insert user text with `textContent`: the runner types random punctuation.
+2. Write one self-contained HTML file. **Update the DOM before each event handler returns**: the runner never waits, so timers, promises and most frameworks are too late. Insert user text with `textContent`: the runner types random punctuation. For `drag`, use HTML drag and drop (`draggable`, `dragover`, `drop`), not mouse or pointer events.
 3. Run, fix, and repeat until the exit code is 0. Fix broken invariants first: they fail every behaviour they affect.
 
 **Never change the spec to make an app pass.** If the spec looks wrong, stop and ask.
@@ -84,7 +84,7 @@ behaviour check_new_item(text: string) {
 - Every parameter gets an argument, in order: `_` for any value, otherwise labelled, unless it's a variable with the parameter's name (`desc`).
 - A parameter that a `some(...)` in the `where` reads comes from the page. Any other is an input: every case of an enum, a random value for other types.
 - `{desc}` is the whole text of its element, so that text needs an element of its own.
-- `click` and `type` need exactly one match. `hover` and `drag` aren't supported yet.
+- `click` and `type` need exactly one match. So do both sides of `drag p to q`. `hover` isn't supported yet.
 - For "all", use `none` of the opposite, or `for ... in all(...)`.
 
 ## Mistakes the compiler doesn't catch

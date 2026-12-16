@@ -426,7 +426,7 @@ doesn't come from the page, so the runner supplies it.
 | `click p` | Click the one element matching `p`. |
 | `right click p` | The same, with the right mouse button. |
 | `hover p` | Move the mouse over the one element matching `p`. Not supported yet. |
-| `drag p to q` | Drag the one element matching `p` onto the one matching `q`. Not supported yet. |
+| `drag p to q` | Drag the one element matching `p` onto the one matching `q`. |
 | `type text p` | Replace what's in the one field matching `p` with `text`, a string literal or a variable. |
 | `keypress .key` | Press a key. |
 | `assert cond` | Fail the test if `cond` is false. |
@@ -440,8 +440,8 @@ doesn't come from the page, so the runner supplies it.
 Actions are events sent by a script, not a real mouse and keyboard. Only what's
 described here happens.
 
-- `click`, `right click` and `type` need **exactly one** matching element, and it has to
-  be visible, or the run fails.
+- `click`, `right click`, `type` and both sides of `drag` need **exactly one** matching
+  element, and it has to be visible, or the run fails.
 - The invariants are checked after each action.
 
 **`click p`** focuses the element and clicks it. A disabled one fails the run. The browser
@@ -450,6 +450,19 @@ does what it does for any click, e.g. a submit button submits its form. There ar
 element.
 
 **`right click p`** sends `contextmenu`.
+
+**`drag p to q`** is HTML drag and drop: `p`, or an element around it, has to be `draggable`.
+
+- It sends `dragstart`, then `dragenter` and `dragover` to `q`, then `drop`, then `dragend`.
+  They share one `dataTransfer`, and happen in the middle of the element.
+- As in a browser, `q` only gets the `drop` if the app prevents the `dragover`. Otherwise it
+  gets a `dragleave`, and the run carries on: `assert` what dropping should do, or that it
+  does nothing.
+- An app that prevents the `dragstart` fails the run.
+- There are no mouse or pointer events, so an app that follows those to drag can't be checked.
+- `q` can be where `p` already is.
+- It's one action: the invariants are checked after the drop, not during the drag.
+- `to` isn't a reserved word: it can still be a name.
 
 **`type text p`** focuses the field, replaces its value and sends one `input` event.
 
@@ -468,8 +481,8 @@ the `<body>`.
   key does anything by itself: `.tab` doesn't move the focus, and `.space` doesn't click a
   button.
 
-**`hover p`** and **`drag p to q`** are in the language, but the runner doesn't support them
-yet: a run that gets to one fails.
+**`hover p`** is in the language, but the runner doesn't support it yet: a run that gets to
+one fails.
 
 ### `for ... in all`
 
@@ -618,7 +631,8 @@ None of this is part of the language.
 
 ## Open
 
-- `hover` and `drag`.
+- `hover`.
+- `drag` in apps that follow mouse or pointer events.
 - Failing a run when reading a text could give several answers.
 - Generated values that can be repeated from a seed, and simpler ones for a failure.
 - Other keys for `keypress` (letters, digits), and modifiers (ctrl, shift).

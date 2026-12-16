@@ -37,6 +37,29 @@ export function rightClick(el: HTMLElement): string | undefined {
   el.dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }))
 }
 
+/** Drags with HTML drag and drop, from the middle of `from` to the middle of `to`. Whether it can be dropped there is up to the app. */
+export function drag(from: HTMLElement, to: HTMLElement): string | undefined {
+  if (!from.checkVisibility({ visibilityProperty: true })) return `it isn't visible`
+  if (!to.checkVisibility({ visibilityProperty: true })) return `where it goes isn't visible`
+  // a browser drags the closest draggable element around what's pressed
+  let source: HTMLElement | null = from
+  while (source && !source.draggable) source = source.parentElement
+  if (!source) return `it isn't draggable`
+
+  const dataTransfer = new DataTransfer() // the same for the whole drag: it carries the app's data
+  // returns whether the app called `preventDefault`
+  const send = (type: string, el: HTMLElement, cancelable = true) => {
+    const { x, y, width, height } = (el === source ? from : el).getBoundingClientRect()
+    const at = { clientX: x + width / 2, clientY: y + height / 2 }
+    return !el.dispatchEvent(new DragEvent(type, { dataTransfer, ...at, bubbles: true, cancelable }))
+  }
+  if (send('dragstart', source)) return `the app prevented it`
+  send('dragenter', to)
+  if (send('dragover', to)) send('drop', to) // preventing a `dragover` is how an app says it takes the drop
+  else send('dragleave', to, false)
+  send('dragend', source, false)
+}
+
 /** Replaces what's in the field. */
 export function type(el: HTMLElement, text: string): string | undefined {
   if (!el.checkVisibility({ visibilityProperty: true })) return `it isn't visible`

@@ -252,7 +252,7 @@ describe('actions', () => {
   })
 
   test('need exactly one element', async () => {
-    for (const action of ['click <b />', 'right click <b />', 'type "a" <b />'])
+    for (const action of ['click <b />', 'right click <b />', 'type "a" <b />', 'drag <b /> to <body />', 'drag <body /> to <b />'])
       for (const [page, n] of [['', 0], ['<b>1</b><b>2</b>', 2]] as const) await expect(new RegExp(`expected exactly 1 element matching <b />, found ${n}`), page, `behaviour b() { ${action} }`)
   })
 
@@ -282,10 +282,46 @@ describe('actions', () => {
     await expect('pass', `<script>onkeydown = (e) => (document.body.dataset.key = e.key + e.target.tagName)</script>`, `behaviour b() { keypress .up assert some(<body data-key="ArrowUpBODY" />) }`)
   })
 
-  test('hover and drag say they are not supported', async () => {
-    await expect(/hover isn't supported yet/, '<b>', `behaviour b() { hover <b /> }`)
-    await expect(/drag isn't supported yet/, '<b>', `behaviour b() { drag <b /> to <b /> }`)
+  describe('drag', () => {
+    // logs every drag event on the <body>, as `type:target`
+    const LOG = `<script>for (const type of ['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop', 'dragend'])
+      addEventListener(type, (e) => (document.body.dataset.log = (document.body.dataset.log ?? '') + type + ':' + e.target.localName + ' '))</script>`
+    const page = ({ b = 'draggable="true"', p = 'ondragover="event.preventDefault()"' } = {}) => `<b ${b}><i>x</i></b><p ${p}>y</p>${LOG}`
+    const logs = (log: string, from = '<b />') => `behaviour b() { drag ${from} to <p /> assert some(<body data-log="${log} " />) }`
+
+    test('drops where the app takes it, and only there', async () => {
+      await expect('pass', page(), logs('dragstart:b dragenter:p dragover:p drop:p dragend:b'))
+      await expect('pass', page({ p: '' }), logs('dragstart:b dragenter:p dragover:p dragleave:p dragend:b'))
+    })
+
+    test('drags the closest draggable element', async () =>
+      void await expect('pass', page(), logs('dragstart:b dragenter:p dragover:p drop:p dragend:b', '<i />')))
+
+    test('carries data, and says where it is', async () =>
+      void await expect('pass', page({
+        b: `draggable="true" ondragstart="event.dataTransfer.setData('text/plain', 'hi')"`,
+        p: `ondragover="event.preventDefault()" ondrop="this.dataset.got = event.dataTransfer.getData('text/plain'); this.dataset.over = document.elementFromPoint(event.clientX, event.clientY) === this"`,
+      }), `behaviour b() { drag <b /> to <p /> assert some(<p data-got="hi" data-over="true" />) }`))
+
+    test('refuses what a user can\'t do', async () => {
+      const spec = `behaviour b() { drag <b /> to <p /> }`
+      await expect(/can't drag: it isn't draggable/, page({ b: '' }), spec)
+      await expect(/can't drag: it isn't visible/, page({ b: 'draggable="true" hidden' }), spec)
+      await expect(/can't drag: where it goes isn't visible/, page({ p: 'hidden' }), spec)
+      await expect(/can't drag: the app prevented it/, page({ b: 'draggable="true" ondragstart="event.preventDefault()"' }), spec)
+    })
+
+    test('is one action for the invariants', async () => {
+      const spec = `behaviour b() { drag <b /> to <p /> } invariant fine() { assert none(<p data-bad />) }`
+      const over = `ondragover="event.preventDefault(); this.dataset.bad = ''"`
+      await expect('pass', page({ p: `${over} ondrop="delete this.dataset.bad"` }), spec)
+      const r = await expect(/^assert failed$/, page({ p: over }), spec)
+      assert.match(r.failures[0].steps.at(-1)!.name, /^fine, after drag/)
+    })
   })
+
+  test('hover says it is not supported', async () =>
+    void await expect(/hover isn't supported yet/, '<b>', `behaviour b() { hover <b /> }`))
 
   test('errors in the app are reported with the failure', async () => {
     const r = await expect(/^assert failed$/, button(`throw new Error('oops')`), CLICK)

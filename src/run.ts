@@ -115,7 +115,7 @@ class Run {
       case 'keypress':
         return this.act(`keypress .${cmd.key}`, cmd.where, () => app.press(this.app.doc, cmd.key))
       case 'drag':
-        throw new Failure(`drag isn't supported yet`, cmd.where)
+        return this.act('drag', cmd.where, () => app.drag(this.only(cmd.node, cmd.where), this.only(cmd.to, cmd.where)))
     }
   }
 
