@@ -15,7 +15,7 @@ export class SpecSyntaxError extends Error {
 }
 
 // longest first, so `==` wins over `=`
-const PUNCT = ['..=', '..', '==', '/>', '</', '(', ')', '{', '}', '<', '>', ',', ':', '.', '=', '+', '-', '*', '/', '&']
+const PUNCT = ['..=', '..', '==', '!=', '/>', '</', '(', ')', '{', '}', '<', '>', ',', ':', '.', '=', '+', '-', '*', '/', '&']
 
 // What the characters mean depends on where they are, innermost last:
 //   code      outside literals, and inside `{...}`

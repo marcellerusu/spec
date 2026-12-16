@@ -58,6 +58,7 @@ export type Cond =
   | { kind: 'some' | 'none'; node: PNode }
   | { kind: 'fits'; node: PNode; read: PNode }
   | { kind: 'count'; l: PNode | number; r: PNode | number } // l == r, a pattern being how many elements match it
+  | { kind: 'known'; ok: boolean } // a comparison of values, which doesn't depend on the page
   | { kind: 'invalid'; message: string; where: Where } // a value had the wrong type: fails the run when it's reached
 
 // ---- commands (data) --------------------------------------------------------

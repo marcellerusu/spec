@@ -306,13 +306,20 @@ a behaviour's values come from, and the names in a `for` or `pick`.
     `none(around(x, y, state: .init, _)) and none(around(x, y, state: .flagged, _))`.
     A case added to the enum later has to be added here too.
 - `len(p) == len(q)`, `len(p) == 3`: how many elements match. Each element counts
-  once, however many ways it matches. `len` goes on the left, and `==` is the
-  only comparison.
+  once, however many ways it matches. `len` goes on the left, and it can
+  only be compared with `==`.
   - Prefer `none` for "all": a fixed count like "9 neighbours" breaks at the
     board's edges, while `none` is safe there.
+- `a == b`, `a != b`: whether two values are the same, e.g. `hidden == checked`.
+  - Both sides have the same type: two `bool`s, two `string`s, two numbers (with
+    arithmetic: `x == y + 1`) or two values of the same enum. Anything else is an error.
+  - `.open` gets its enum from the other side: `state != .open`.
+  - Only values can be compared, not patterns, ranges or `_`.
+  - It's about the values a run already has. It doesn't read the page again, so after
+    an action, `checked` is still what it was when it was read.
 - `cond and cond`.
 
-Conditions are checked against the live page when they're reached.
+Conditions about patterns are checked against the live page when they're reached.
 
 ## Behaviours
 

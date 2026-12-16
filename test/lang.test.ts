@@ -507,6 +507,65 @@ describe('len', () => {
   })
 })
 
+describe('comparing values', () => {
+  const ok = (cond: string) => check(`assert ${cond}`)
+
+  test('of each type', async () => {
+    await html('')
+    for (const cond of ['true == true', 'true != false', '"a" == "a"', '"a" != "b"', '1 + 2 == 3', '2 - 3 == -1', '1 != 2', 'State.open == State.open', 'State.open != .init', '.init != State.open'])
+      assert.equal(await ok(cond), true, cond)
+    for (const cond of ['true == false', 'true != true', '"a" == "A"', '"a" != "a"', '1 == 2', '1 != 1', 'State.open == .init', 'State.open != .open'])
+      assert.equal(await ok(cond), false, cond)
+    assert.equal(await ok('1 == 1 and none(<b />) and 1 != 1'), false)
+  })
+
+  test('filters in where, and in the where of a for', async () => {
+    await html(cellHtml(1, 1, 'init', 'false') + cellHtml(1, 2, 'init', 'false') + cellHtml(2, 1, 'open', 'true'))
+    const { b } = compile(
+      HEADER +
+        `behaviour b(x: nat, y: nat, state: State) where some(cell(x, y, state, _)) and x != y and state == .init {
+          assert some(cell(x: 1, y: 2, _, _)) and x == 1 and y == 2
+          for cell(x: x1, y: y1, _, mine) in all(cell(_, _, _, _)) where x1 == y1 + 1 { assert mine == true }
+        }`,
+    )
+    for (let i = 0; i < 10; i++) await start(b)
+  })
+
+  test('filters generated values', async () => {
+    await html('')
+    const { b } = compile(`behaviour b(x: bool, y: bool) where x != y { assert x != y }`)
+    const outcomes = await Promise.all(Array.from({ length: 40 }, () => start(b).then(() => 'ok', (e) => (e instanceof Skip ? 'skip' : 'fail'))))
+    assert.deepEqual([...new Set(outcomes)].sort(), ['ok', 'skip'])
+  })
+
+  test('in an invariant, for every value a for reads', async () => {
+    const { i, b } = compile(
+      HEADER +
+        `invariant i() { for cell(_, _, state, mine) in all(cell(_, _, _, _)) { match state { .init { assert mine == false } .open { assert mine != false } .flagged {} } } }
+         behaviour b() {}`,
+    )
+    await html(cellHtml(0, 0, 'init', 'false') + cellHtml(1, 0, 'open', 'true'))
+    await start(b, newRun([i]))
+    await html(cellHtml(0, 0, 'init', 'false') + cellHtml(1, 0, 'open', 'false'))
+    await assert.rejects(start(b, newRun([i])), (e) => e instanceof Violation && /assert failed on page load/.test(e.broken[0].failure.message))
+  })
+
+  test('mistakes', () => {
+    const mistake = (cond: string, message: RegExp) => fails(`enum Other { open } behaviour b() { assert ${cond} }`, message)
+    mistake('1 == "1"', /can't compare different types: number and string/)
+    mistake('true != 1', /can't compare different types: bool and number/)
+    mistake('State.open == Other.open', /can't compare different types: State and Other/)
+    mistake('State.open == .closed', /`State` has no case `closed`/)
+    mistake('.open == .open', /needs a known enum type/)
+    mistake('1 == _', /`_` can only be a pattern argument/)
+    mistake('cell(_, _, _, _) == cell(_, _, _, _)', /only values can be compared, got a pattern/)
+    mistake('z == 1', /unknown name `z`/)
+    mistake('cell(_, _, _, _)', /expected some\(\.\.\.\), none.* or a comparison.*, found "cell"/)
+    mistake('', /expected some\(\.\.\.\), none.* or a comparison.*, found "}"/)
+    mistake('len(<b />) != 1', /expected "=="/)
+  })
+})
+
 describe('pick', () => {
   const OPEN_ON_CLICK = () => window.addEventListener('click', (e) => ((e.target as HTMLElement).dataset.state = 'open'))
 

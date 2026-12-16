@@ -35,6 +35,7 @@ export type Cond = Pos &
   (
     | { k: 'some' | 'none'; pattern: Expr }
     | { k: 'count'; l: Expr; r: { k: 'len'; pattern: Expr } | { k: 'num'; e: Expr } } // len(l) == r
+    | { k: 'compare'; op: '==' | '!='; l: Expr; r: Expr } // between values: nothing on the page is read
   )
 
 export type Stmt = Pos &
@@ -150,13 +151,25 @@ export function parse(src: string): Decl[] {
       const r = len()
       return { k: 'count', l, r: r ? { k: 'len', pattern: r } : { k: 'num', e: sum() }, line: t.line }
     }
-    if (!is('some') && !is('none')) err(`expected some(...), none(...) or len(...) == ..., found ${show(t)}`)
+    if (!is('some') && !is('none')) {
+      const expected = 'expected some(...), none(...), len(...) == ... or a comparison (a == b, a != b)'
+      if (!startsValue(t)) err(`${expected}, found ${show(t)}`)
+      const l = sum()
+      const op = maybe('==') ?? maybe('!=')
+      if (!op) err(`${expected}, found ${show(t)}`, t)
+      return { k: 'compare', op: op!.v as '==' | '!=', l, r: sum(), line: t.line }
+    }
     i++
     eat('(')
     const pattern = expr()
     eat(')')
     return { k: t.v as 'some' | 'none', pattern, line: t.line }
   }
+
+  const startsValue = (t: Token) =>
+    t.t === 'num' || t.t === 'str' ||
+    (t.t === 'punct' && ['.', '(', '-'].includes(t.v)) ||
+    (t.t === 'ident' && (!KEYWORDS.has(t.v) || ['true', 'false', '_'].includes(t.v)))
 
   function len(): Expr | undefined {
     if (!(is('len') && is('(', 1))) return

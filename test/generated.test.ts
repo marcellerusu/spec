@@ -73,8 +73,26 @@ describe('generated values', () => {
 describe('todo.spec', () => {
   const spec = compile(readFileSync(new URL('../todo.spec', import.meta.url), 'utf8'))
   const app = (show: string) =>
-    url(`<input role="textbox"><ul></ul><script>
+    url(`<input role="textbox">
+    <div role="radiogroup">
+      <button role="radio" data-kind="all" aria-checked="true">All</button>
+      <button role="radio" data-kind="todo" aria-checked="false">To do</button>
+      <button role="radio" data-kind="done" aria-checked="false">Done</button>
+    </div>
+    <ul></ul><script>
       const items = new Set()
+      const radios = [...document.querySelectorAll('[role=radio]')]
+      let filter = 'all'
+      const update = () => {
+        for (const radio of radios) radio.setAttribute('aria-checked', radio.dataset.kind === filter)
+        for (const li of document.querySelectorAll('li')) {
+          const done = li.lastChild.getAttribute('aria-checked') === 'true'
+          const hidden = filter !== 'all' && done !== (filter === 'done')
+          li.setAttribute('aria-hidden', hidden)
+          li.style.display = hidden ? 'none' : ''
+        }
+      }
+      for (const radio of radios) radio.onclick = () => { filter = radio.dataset.kind; update() }
       document.querySelector('input').onkeydown = ({ key, target }) => {
         const text = target.value
         if (key !== 'Enter' || items.has(text)) return
@@ -84,22 +102,19 @@ describe('todo.spec', () => {
         li.innerHTML = '<span></span><span role="checkbox" aria-checked="false"></span>'
         const [desc, box] = li.children
         desc.${show} = text
-        li.onclick = () => box.setAttribute('aria-checked', box.getAttribute('aria-checked') !== 'true')
+        li.onclick = () => { box.setAttribute('aria-checked', box.getAttribute('aria-checked') !== 'true'); update() }
         document.querySelector('ul').append(li)
+        update()
       }</script>`)
 
   test('passes for an app that works', async () => {
     const results = await run(spec, app('textContent'))
-    assert.deepEqual(results.map((r) => [r.name, verdict(r), r.failures]), [
-      ['add_item', '✓', []],
-      ['check_item', '✓', []], // the list starts empty, but `check_new_item` calls it
-      ['check_new_item', '✓', []],
-      ['desc_is_unique', '✓', []],
-    ])
+    // `check_item` too: the list starts empty, but other behaviours call it
+    assert.deepEqual(results.filter((r) => verdict(r) !== '✓').map((r) => [r.name, verdict(r), r.failures]), [])
   })
 
   test("fails for one that doesn't escape its HTML", async () => {
-    const [add] = await run(spec, app('innerHTML'), { runs: 100 })
+    const [add] = await run({ add_item: spec.add_item }, app('innerHTML'), { runs: 100 })
     assert.ok(add.failed > 0)
   })
 })

@@ -391,12 +391,31 @@ class Compiler {
   }
 
   condOf(c: CondAst, vars: Scope): Cond {
+    if (c.k === 'compare') return { kind: 'known', ok: this.equal(c.l, c.r, vars, c.line) === (c.op === '==') }
     if (c.k !== 'count') return { kind: c.k, node: this.pattern(c.pattern, vars) }
     const l = this.pattern(c.l, vars)
     if (c.r.k === 'len') return { kind: 'count', l, r: this.pattern(c.r.pattern, vars) }
     const r = this.expr(c.r.e, vars)
     if (typeof r !== 'number') throw new SpecError(`len(...) can only be compared to a number or another len(...), got ${this.describe(r)}`, c.line)
     return { kind: 'count', l, r }
+  }
+
+  // values are known by the time a condition is built, so comparing them doesn't need the page
+  equal(le: Expr, re: Expr, vars: Scope, line: number): boolean {
+    // `.open` gets its enum from the other side
+    const shorthand = (e: Expr) => e.k === 'case' && !e.type
+    const side = (e: Expr, other?: Val) =>
+      this.expr(e, vars, other instanceof EnumVal ? { name: '', type: other.type, line } : undefined)
+    let l: Val, r: Val
+    if (shorthand(le) && !shorthand(re)) (r = side(re)), (l = side(le, r))
+    else (l = side(le)), (r = side(re, l))
+    const type = (v: Val) => {
+      if (v instanceof EnumVal) return v.type
+      if (typeof v === 'object') throw new SpecError(`only values can be compared, got ${this.describe(v)}`, line)
+      return typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'bool' : 'string'
+    }
+    if (type(l) !== type(r)) throw new SpecError(`can't compare different types: ${type(l)} and ${type(r)}`, line)
+    return l instanceof EnumVal ? l.name === (r as EnumVal).name : l === r
   }
 
   // `when`s nested inside each other, one per condition

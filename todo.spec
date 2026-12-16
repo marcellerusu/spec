@@ -31,16 +31,14 @@ invariant exactly_one_filter_active() {
   assert len(filter(_, active: true)) == 1
 }
 
-invariant filter_only_shows_matched_items(kind: Filter)
+invariant filter_decides_whats_hidden(kind: Filter)
   where some(filter(kind, active: true))
 {
-  match kind {
-    .all {}
-    .todo {
-      assert none(item(_, checked: true, hidden: false))
-     }
-    .done {
-      assert none(item(_, checked: false, hidden: false))
+  for item(_, checked, hidden) in all(item(_, _, _)) {
+    match kind {
+      .all { assert hidden == false }
+      .todo { assert hidden == checked }
+      .done { assert hidden != checked }
     }
   }
 }
@@ -78,26 +76,14 @@ behaviour uncheck_item_under_done(text: string) {
 }
 
 behaviour apply_filter(kind: Filter) {
-  add_item(text: "a")
-  add_item(text: "b")
-  add_item(text: "c")
-  check_item(desc: "a")
-
   click filter(kind, _)
-  assert len(item(_, _, _)) == 3
+  assert some(filter(kind, active: true))
+}
 
-  match kind {
-    .all {
-      assert len(item(_, _, hidden: false)) == 3
-    }
-    .done {
-      assert len(item(_, _, hidden: false)) == 1
-      assert some(item(desc: "a", _, hidden: false))
-    }
-    .todo {
-      assert len(item(_, _, hidden: false)) == 2
-      assert some(item(desc: "b", _, hidden: false))
-      assert some(item(desc: "c", _, hidden: false))
-    }
-  }
+behaviour switch_filter(from: Filter, to: Filter) {
+  check_new_item(text: "done")
+  add_item(text: "todo")
+  apply_filter(kind: from)
+  apply_filter(kind: to)
+  assert len(item(_, _, _)) == 2
 }

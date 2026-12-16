@@ -123,7 +123,7 @@
       }
       return { found: [...seen.values()] }
     },
-    // [{kind: 'some' | 'none', node} | {kind: 'fits', node, read} | {kind: 'count', l, r} | {kind: 'invalid'}] -> [boolean]
+    // [{kind: 'some' | 'none', node} | {kind: 'fits', node, read} | {kind: 'count', l, r} | {kind: 'known', ok} | {kind: 'invalid'}] -> [boolean]
     // fits: every element matching `node` also matches `read` (read through another pattern)
     // count: both sides are the same number, where a pattern stands for how many elements match it
     check: (conds) => {
@@ -132,6 +132,7 @@
       return conds.map((c) =>
         c.kind === 'fits' ? elements(c.node).every((el) => el.matches(selector(c.read)) && match(el, c.read, {}).length > 0)
         : c.kind === 'invalid' ? false
+        : c.kind === 'known' ? c.ok
         : c.kind === 'count' ? count(c.l) === count(c.r)
         : matches(document, c.node).length > 0 === (c.kind === 'some'),
       )
