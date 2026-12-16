@@ -1,0 +1,98 @@
+---
+name: spec
+description: Write and run `.spec` files, the language in this repo for describing a web app's behaviour and checking it against the real DOM. Use when writing or editing a `.spec` file, building an HTML app from one, or fixing an app that fails one.
+---
+
+A `.spec` file describes what a web app does. The runner checks it against the rendered page with real clicks and keys. `SPEC.md` defines the language: read the section you need before using something the example below doesn't show.
+
+## Write a spec
+
+1. List the app's states and what the user can do.
+2. Write a `pattern` for each kind of element. All state has to be in the DOM, as attributes or text. Prefer roles and ARIA (`aria-checked`) over `data-*`.
+3. Write a `behaviour` for each action: act, then `assert` what changed.
+4. Write an `invariant` for what holds in every state.
+5. Run it. If there's no app yet, build one.
+
+Only specify what matters: the app is free to choose the rest. There are no comments.
+
+## Build or fix an app
+
+1. Read the whole spec. Its patterns are the contract: tags, attributes, values and nesting.
+2. Write one self-contained HTML file. Insert user text with `textContent`: the runner types random punctuation.
+3. Run, fix, and repeat until the exit code is 0. Fix broken invariants first: they stop the runs of every behaviour they affect.
+
+**Never change the spec to make an app pass.** If the spec looks wrong, stop and ask.
+
+## Run
+
+From the repo root:
+
+```
+npx tsx src/cli.ts app.spec app.html --runs 3
+```
+
+Use `--runs 3` while iterating, and leave it out (20 runs) for the final check. Values are picked at random, so a few passing runs can miss a bug.
+
+- Exit code 0: everything passed. 2: wrong usage or a compile error (`file:line`). 1: something failed or was never checked, or the runner crashed (e.g. no such app file).
+- `✗` failed: shows the spec line, and the values each behaviour had.
+- `?` nothing was checked, because every run was skipped or stopped. It counts as a failure.
+- `stopped`: an invariant broke during the run. The failure is listed under the invariant.
+- `skipped` under a `✓` is fine: it was checked when another behaviour called it.
+
+## Example
+
+```
+enum Filter { all, done, todo }
+
+pattern filter(kind: Filter, active: bool) is
+  <any role="radio" data-kind={kind} aria-checked={active} />
+
+pattern item(desc: string, checked: bool) is
+  <any role="listitem">
+    <any>{desc}</any>
+    <any role="checkbox" aria-checked={checked} />
+  </any>
+
+invariant exactly_one_filter_active() {
+  assert len(filter(_, active: true)) == 1
+}
+
+behaviour apply_filter(kind: Filter) {
+  click filter(kind, _)
+  assert some(filter(kind, active: true))
+}
+
+behaviour add_item(text: string) {
+  type text <any role="textbox" />
+  keypress .enter
+  assert some(item(desc: text, _))
+}
+
+behaviour check_item(desc: string)
+  where some(item(desc, checked: false))
+{
+  click item(desc, _)
+  assert some(item(desc, checked: true))
+}
+
+behaviour check_new_item(text: string) {
+  add_item(text)
+  check_item(desc: text)
+}
+```
+
+- Every parameter gets an argument, in order: `_` for any value, otherwise labelled, unless it's a variable with the parameter's name (`desc`).
+- A parameter that a `some(...)` in the `where` reads comes from the page. Any other is an input: every case of an enum, a random value for other types.
+- `{desc}` is the whole text of its element, so that text needs an element of its own.
+- `click`, `hover` and `type` need exactly one match.
+- For "all", use `none` of the opposite, or `for ... in all(...)`.
+
+## Mistakes the compiler doesn't catch
+
+- **A typo in a pattern inside `none(...)`** always passes. Declare a pattern and also use it in a `some(...)`.
+- **A missing `where some(...)`** turns a parameter into a random input, so `click` finds 0 elements.
+- **A behaviour without an `assert`** passes.
+- **A behaviour that acts and then calls itself** never finishes. Use a `for` over the page.
+- **A pattern nothing uses** isn't checked.
+- **Values don't update after an action.** `checked` is still what was read: match the page again.
+- **State that isn't there on page load** is never found, since every run reloads the page. Create it first by calling another behaviour, as `check_new_item` does.

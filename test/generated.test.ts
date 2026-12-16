@@ -71,7 +71,7 @@ describe('generated values', () => {
 })
 
 describe('todo.spec', () => {
-  const spec = compile(readFileSync(new URL('../todo.spec', import.meta.url), 'utf8'))
+  const spec = compile(readFileSync(new URL('../examples/todo.spec', import.meta.url), 'utf8'))
   const app = (show: string) =>
     url(`<input role="textbox">
     <div role="radiogroup">

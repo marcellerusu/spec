@@ -38,7 +38,7 @@ The spec is the source of truth. The loop:
 
 ## Example
 
-A longer one is in `minesweeper.spec`.
+A longer one is in `examples/minesweeper.spec`.
 
 ```
 enum State { init, open, flagged }
@@ -600,7 +600,7 @@ attributes can be any of these (`Side.right`), because they're the page's words.
   against the one generated app, 20 times by default, starting from whatever page
   it renders when it loads.
 - **Each run reloads the page.** Runs are independent. To reach later states, a
-  behaviour calls others and uses `pick`, as `play_game` in `minesweeper.spec`
+  behaviour calls others and uses `pick`, as `play_game` in `examples/minesweeper.spec`
   does.
 - Runs go in parallel on separate pages (`--concurrency`, default: up to 8).
 - Reproducing a specific random layout is not a goal for now.
