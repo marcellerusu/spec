@@ -209,7 +209,7 @@ doesn't have to be repeated in an attribute.
 ### What a match is
 
 - **The root is the subject.** A match is the outermost element of the pattern.
-  `some`, `none`, `len`, `all`, `click` and `hover` all refer to that element.
+  `some`, `none`, `len`, `all`, `click`, `hover` and `drag` all refer to that element.
 - **Bounds come for free.** A coordinate that isn't on the board simply never
   matches, so `none(...)` is naturally safe at the edges.
 
@@ -426,6 +426,7 @@ doesn't come from the page, so the runner supplies it.
 | `click p` | Click the one element matching `p`. |
 | `right click p` | The same, with the right mouse button. |
 | `hover p` | Move the mouse over the one element matching `p`. |
+| `drag p to q` | Drag the one element matching `p` onto the one matching `q`. |
 | `type text p` | Replace what's in the one field matching `p` with `text`, a string literal or a variable. |
 | `keypress .key` | Press a key. |
 | `assert cond` | Fail the test if `cond` is false. |
@@ -447,9 +448,26 @@ doesn't come from the page, so the runner supplies it.
 
 - `p` must match **exactly one** element, or the run fails.
 - It moves the real mouse, so `:hover` and mouse events work as they do for a
-  user. The mouse stays there until another `hover` or a click moves it.
+  user. The mouse stays there until another `hover`, a click or a `drag` moves it.
 - Every run starts with the mouse off the page.
 - The runner then waits for the page to settle, the same as after a `click`.
+
+### `drag`
+
+```
+drag ticket(title) to column(status)
+```
+
+- `p` and `q` must each match **exactly one** element, or the run fails.
+- It's the real mouse: it presses in the middle of `p`, moves to the middle of `q` in a
+  few steps, and lets go there. So it works for HTML drag and drop
+  (`draggable`, `drop`) and for apps that follow mouse or pointer events.
+- It only does the gesture. What dropping means is up to the app, so `assert` it.
+- `q` can be where `p` already is.
+- The mouse stays where it let go, as after a `hover`.
+- `to` isn't a reserved word: it can still be a name.
+- It's **one action**: the runner waits for the page to settle, and checks the
+  invariants, after the drop, not during the drag.
 
 ### `type`
 
@@ -588,7 +606,7 @@ invariant cells_are_unique(x: nat, y: nat)
 ### Reserved words
 
 These can't be used as names: `enum`, `pattern`, `behaviour`, `invariant`, `is`,
-`where`, `and`, `click`, `right`, `hover`, `type`, `keypress`, `assert`, `for`, `pick`, `match`, `in`, `all`, `some`,
+`where`, `and`, `click`, `right`, `hover`, `drag`, `type`, `keypress`, `assert`, `for`, `pick`, `match`, `in`, `all`, `some`,
 `none`, `len`, `true`, `false`, `nat`, `bool`, `string`, `_`. Enum cases, tags and
 attributes can be any of these (`Side.right`), because they're the page's words.
 
@@ -663,7 +681,7 @@ conditions, commands, behaviours), which `src/runtime.ts` interprets.
   to be slow.
 - The root is matched with CSS, then children are checked against its descendants
   in JS. That's equivalent to `a:has(b)`, and variables can be read from any level.
-- `click`, `right click` and `hover` use the same code as a Playwright custom selector
+- `click`, `right click`, `hover` and `drag` use the same code as a Playwright custom selector
   engine.
 
 ### Round trips

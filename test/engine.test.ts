@@ -215,6 +215,58 @@ describe('hover', () => {
   })
 })
 
+describe('drag', () => {
+  const DRAG = `drag <i id="a" /> to <div id="q" />`
+  const BOXES = `<style>div { height: 100px; border: 1px solid } i { display: block }</style>
+    <div id="p"><i id="a" draggable="true">a</i><i id="b" draggable="true">b</i></div><div id="q"></div>`
+  const DROPPED = `assert some(<div id="q"><i id="a" /></div>) assert some(<div id="p"><i id="b" /></div>)`
+  const native = (drop: string) => html(`${BOXES}<script>
+    var dragged
+    ondragstart = (e) => (dragged = e.target)
+    ondragover = (e) => e.preventDefault()
+    ondrop = (e) => { e.preventDefault(); const to = e.target.closest('div'); ${drop} }</script>`)
+
+  test('HTML drag and drop', async () => {
+    await native(`to.append(dragged)`)
+    await perform(`${DRAG} ${DROPPED}`)
+  })
+
+  test('pointer events, in an app that waits for the mouse to move before it starts', async () => {
+    await html(`${BOXES.replaceAll('draggable="true"', '')}<script>
+      var dragged, moves
+      onpointerdown = (e) => { e.preventDefault(); dragged = e.target; moves = 0 }
+      onpointermove = () => moves++
+      onpointerup = (e) => { if (moves > 2) e.target.closest('div').append(dragged) }</script>`)
+    await perform(`${DRAG} ${DROPPED}`)
+  })
+
+  test('to where it already is', async () => {
+    await native(`to.append(dragged)`)
+    await perform(`drag <i id="a" /> to <div id="p" /> assert len(<div id="p"><i id="a" /></div>) == 1`)
+  })
+
+  test('waits for a delayed update', async () => {
+    await native(`setTimeout(() => to.append(dragged), 200)`)
+    await perform(`${DRAG} ${DROPPED}`)
+  })
+
+  test('needs exactly one match on both sides', async () => {
+    await html(BOXES)
+    await assert.rejects(perform(`drag <i /> to <div id="q" />`), failure(/^drag: .*found 2/))
+    await assert.rejects(perform(`drag <i id="a" /> to <div />`), failure(/^drag to: .*found 2/))
+    await assert.rejects(perform(`drag <i id="a" /> to <p />`), failure(/^drag to: .*found 0/))
+  })
+
+  test('invariants are checked after the drop, not during the drag', async () => {
+    const { b, i } = compile(`behaviour b() { ${DRAG} } invariant i() { assert none(<any data-bad />) }`)
+    await native(`delete document.body.dataset.bad`)
+    await page.evaluate(`addEventListener('dragover', () => (document.body.dataset.bad = ''))`)
+    await start(b, newRun([i]))
+    await native(`document.body.dataset.bad = ''`)
+    await assert.rejects(start(b, newRun([i])), (e) => e instanceof Violation && /after drag in b/.test(e.broken[0].failure.message))
+  })
+})
+
 describe('type', () => {
   const value = () => page.locator('#a').evaluate((el: any) => el.value ?? el.textContent)
 

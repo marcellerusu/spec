@@ -1,6 +1,6 @@
 // Runs in the browser. Plain JS on purpose: its source is sent to the page as-is.
 // It's used two ways:
-//   - as a Playwright selector engine (query/queryAll), so `click` gets real clicks
+//   - as a Playwright selector engine (query/queryAll), so `click` and `drag` use the real mouse
 //   - through page.evaluate (findAll, check), to read variable values back and test conditions
 (() => {
   const NUM = /^-?\d+(\.\d+)?$/

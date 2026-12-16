@@ -437,6 +437,8 @@ class Compiler {
     switch (st.k) {
       case 'press':
         return [{ kind: 'press', name: st.button, node: this.pattern(st.pattern, s), where }]
+      case 'drag':
+        return [{ kind: 'drag', node: this.pattern(st.pattern, s), to: this.pattern(st.to, s), where }]
       case 'type': {
         const text = this.expr(st.text, s)
         if (typeof text !== 'string' && typeof text !== 'number') throw new SpecError(`type needs a string or a nat, got ${this.describe(text)}`, st.line)

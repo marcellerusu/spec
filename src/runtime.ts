@@ -9,6 +9,7 @@ const SETTLE = readFileSync(new URL('./settle.js', import.meta.url), 'utf8')
 
 const QUIET_MS = 1000 / 30 // once no timers or requests are pending, two frames (at 60fps) with no DOM changes
 const TIMEOUT_MS = 5000
+const DRAG_STEPS = 5 // mouse moves in a drag: many apps only start one once the mouse has moved a few pixels
 
 // ---- current page (set by the runner) ---------------------------------------
 
@@ -67,6 +68,7 @@ export type Command =
   | { kind: 'assume'; cond: Cond; where: Where } // only at the start of a behaviour: the rest of its `where`
   | { kind: 'assert'; cond: Cond; message: string; where: Where }
   | { kind: 'press'; name: 'click' | 'right click' | 'hover'; node: PNode; where: Where }
+  | { kind: 'drag'; node: PNode; to: PNode; where: Where }
   | { kind: 'type'; text: string; node: PNode; where: Where } // replaces what's in the field
   | { kind: 'keypress'; key: Key; where: Where }
   | { kind: 'forAll'; node: PNode; body: (b: Values) => Command[]; where: Where; label: string }
@@ -392,6 +394,12 @@ async function exec(cmd: Command): Promise<void> {
       return act(name, where, () =>
         name === 'hover' ? target.hover({ timeout: TIMEOUT_MS }) : target.click({ button: name === 'click' ? 'left' : 'right', timeout: TIMEOUT_MS }),
       )
+    }
+    case 'drag': {
+      const { node, to, where } = cmd
+      const from = await only('drag', node, where)
+      const target = await only('drag to', to, where)
+      return act('drag', where, () => from.dragTo(target, { steps: DRAG_STEPS, timeout: TIMEOUT_MS }))
     }
     case 'type': {
       const { text, node, where } = cmd

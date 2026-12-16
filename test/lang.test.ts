@@ -84,7 +84,7 @@ describe('compile errors', () => {
     ))
 
   test('reserved words can\'t be used as names', () => {
-    for (const word of ['len', 'click', 'hover', 'type', 'keypress', 'all', 'in', 'true', 'nat', '_']) {
+    for (const word of ['len', 'click', 'hover', 'drag', 'type', 'keypress', 'all', 'in', 'true', 'nat', '_']) {
       const reserved = new RegExp(`\`${word}\` is a reserved word`)
       fails(`pattern ${word} is <any />`, reserved)
       fails(`enum ${word} { a }`, reserved)
@@ -157,6 +157,18 @@ describe('compile errors', () => {
     fails(`behaviour b() { type "a" "b" }`, /expected a pattern, got "b"/)
   })
 
+  test('drag needs two patterns', () => {
+    assert.doesNotThrow(() => compile(HEADER + `behaviour b() { drag cell(_, _, _, _) & <b /> to <p /> & <any id="a" /> }`))
+    // `to` is only special here, so it can still be a name
+    assert.doesNotThrow(() => compile(`pattern to is <p /> pattern at(x: nat) is <any data-x={x} />
+      behaviour b(to: nat) where some(at(x: to)) { drag to to at(x: to) }`))
+    fails(`behaviour b() { drag <b /> }`, /expected "to", found "}"/)
+    fails(`behaviour b() { drag <b /> <p /> }`, /expected "to", found "<"/)
+    fails(`behaviour b() { drag <b /> to }`, /expected a value, found "}"/)
+    fails(`behaviour b() { drag "a" to <p /> }`, /expected a pattern, got "a"/)
+    fails(`behaviour b() { drag <b /> to 3 }`, /expected a pattern, got 3/)
+  })
+
   test('keypress needs a known key, and has no target', () => {
     assert.doesNotThrow(() => compile(`behaviour b() { keypress .space keypress .right }`))
     fails(`behaviour b() { keypress .spcae }`, /unknown key `\.spcae`: the keys are \.space, \.enter/)
@@ -168,7 +180,7 @@ describe('compile errors', () => {
   })
 
   test('an invariant can\'t act on the page', () => {
-    for (const action of ['hover <button />', 'type "a" <input />', 'keypress .space'])
+    for (const action of ['hover <button />', 'drag <b /> to <p />', 'type "a" <input />', 'keypress .space'])
       fails(`behaviour b() {} invariant i(x: nat) where some(<any data-x={x} />) { ${action} }`, /can only contain `assert`/)
     const inv = (body: string) => `invariant i(s: State) where some(<any data-s={s} />) { ${body} }`
     const loop = `for cell(x, _, _, _) in all(cell(_, _, _, _))`
