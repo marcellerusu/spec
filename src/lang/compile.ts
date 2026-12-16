@@ -5,10 +5,8 @@
 // (a "dry run", which also enters every `for` body), so mistakes in names,
 // labels, types and expressions are reported before anything runs.
 
-import { readFileSync } from 'node:fs'
-import { relative } from 'node:path'
 import { display, isVar, varsOf, type Any, type Kind, type PNode, type Range, type Text, type Value, type Var } from '../pattern.ts'
-import { isKey, KEYS, type Behaviour, type Generated, type Invariant, type Command, type Cond, type Where } from '../runtime.ts'
+import { isKey, KEYS, type Behaviour, type Generated, type Invariant, type Command, type Cond, type Where } from '../commands.ts'
 import { SpecSyntaxError } from './lexer.ts'
 import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Param, type Stmt } from './parser.ts'
 
@@ -40,11 +38,7 @@ type BehaviourDecl = Decl & { k: 'behaviour' | 'invariant' }
 // `any`, not `Behaviour | Invariant`: which one a name is depends on the spec's text
 export type Module = Record<string, any>
 
-/** Compiles a `.spec` file into a module, as the runner expects. */
-export function compileFile(file: string): Module {
-  return compile(readFileSync(file, 'utf8'), relative(process.cwd(), file))
-}
-
+/** Compiles a spec's text into a module, as the runner expects. */
 export function compile(src: string, file = '<spec>'): Module {
   const lines = src.split('\n')
   try {
@@ -329,7 +323,6 @@ class Compiler {
       kind: 'behaviour',
       name: d.name,
       node,
-      where: this.where(source?.line ?? d.line),
       cases,
       generated,
       apply: (c) => (source ? this.pattern(source.pattern, scope(c)) : node),
@@ -350,7 +343,6 @@ class Compiler {
       kind: 'invariant',
       name: d.name,
       node,
-      where: this.where(source?.line ?? d.line),
       build: (c) => {
         const s = scope(c)
         return { guard: d.where.filter((w) => w !== source).map((w) => this.cond(w, s)), body: this.block(d.body, s) }

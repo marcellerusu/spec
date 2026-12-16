@@ -1,146 +1,177 @@
-import { availableParallelism } from 'node:os'
-import { chromium, selectors, type Page } from 'playwright'
-import { ENGINE, Failure, Skip, Violation, nameOf, newRun, start, withPage, type Behaviour, type Invariant, type Run, type Where } from './runtime.ts'
-import type { Module } from './lang/compile.ts'
+// Runs a spec. This is the browser's side: `browser.ts` calls `runSpec`.
 
-export type FailureReport = {
-  message: string
-  where?: Where
-  trail: { name: string; c: unknown }[]
-  pageErrors: string[]
-  count: number
+import { generate, nameOf, type Behaviour, type Command, type Cond, type Invariant, type Values, type Where } from './commands.ts'
+import { compile } from './lang/compile.ts'
+import { display, type PNode } from './pattern.ts'
+import * as app from './app.ts'
+import { elements, findAll } from './dom.ts'
+
+export type Result = { name: string; passed: number; skipped: number; failures: FailureReport[] }
+export type FailureReport = { message: string; where: Where; steps: Step[]; errors: string[] }
+/** Something the run was in the middle of: a behaviour, a `for`, a `pick` or an invariant. */
+type Step = { name: string; values: Values }
+
+/** The app is wrong. */
+class Failure extends Error {
+  constructor(message: string, readonly where: Where) {
+    super(message)
+  }
 }
+/** This run can't happen, e.g. there's nothing to pick. */
+class Skip extends Error {}
 
-/** For an invariant, what's counted is checks, not runs: `skipped` ones had nothing on the page to check. */
-export type Result = {
-  kind: 'behaviour' | 'invariant'
-  name: string
-  passed: number
-  skipped: number
-  failed: number
-  /** runs of a behaviour cut short because an invariant failed (reported under the invariant) */
-  stopped: number
-  failures: FailureReport[]
-  /** why runs were skipped, with how many runs each */
-  skips: { reason: string; count: number }[]
-  /** calls made to it by other behaviours, whatever the outcome of the run they were part of */
-  calledBy: { name: string; passed: number; failed: number }[]
-}
-
-let registered = false
-
-/**
- * Runs every behaviour in `module` against the app at `url`, reloading the page for each run.
- * One with inputs (see `cases`) is run, and reported, once for each combination of them.
- * Invariants in `module` are checked during all of them, on load and after every action.
- * Runs are independent, so up to `concurrency` of them go at once, each on its own page.
- */
-export async function run(
-  module: Module,
-  url: string,
-  { runs = 20, concurrency = Math.min(8, availableParallelism()) } = {},
-): Promise<Result[]> {
-  if (!registered) await selectors.register('spec', { content: ENGINE })
-  registered = true
-
-  const decls: (Behaviour | Invariant)[] = Object.values(module)
-  const behaviours = decls.filter((d) => d.kind === 'behaviour')
+/** Runs every behaviour `runs` times, for each combination of its enum inputs, each time in a fresh app. */
+export function runSpec(src: string, file: string, html: string, runs: number): Result[] {
+  const decls: (Behaviour | Invariant)[] = Object.values(compile(src, file))
   const invariants = decls.filter((d) => d.kind === 'invariant')
+  const results = new Map<string, Result>()
+  // counts a behaviour each time it gets to its end, also when another one called it
+  const passed = (name: string) => results.get(name)!.passed++
 
-  const empty = (kind: Result['kind'], name: string): Result =>
-    ({ kind, name, passed: 0, skipped: 0, failed: 0, stopped: 0, failures: [], skips: [], calledBy: [] })
-  const variants = behaviours.flatMap((behaviour) => behaviour.cases.map((inputs) => ({ behaviour, inputs })))
-  const results = variants.map(({ behaviour, inputs }) => empty('behaviour', nameOf(behaviour, inputs)))
-  const held = new Map(invariants.map((inv) => [inv, empty('invariant', inv.name)]))
-  const jobs = variants.flatMap((_, b) => Array.from({ length: runs }, () => b))
-
-  const browser = await chromium.launch()
-  try {
-    const worker = async () => {
-      const page = await browser.newPage()
-      let pageErrors: string[] = []
-      page.on('pageerror', (e) => pageErrors.push(e.message))
-      for (let b = jobs.shift(); b !== undefined; b = jobs.shift()) {
-        pageErrors = []
-        await page.goto(url)
-        const run = newRun([...held.keys()])
-        const e = await outcome(page, variants[b], run)
-        for (const { invariant, applied } of run.checks) held.get(invariant)![applied ? 'passed' : 'skipped']++
-        if (e instanceof Violation) {
-          results[b].stopped++
-          for (const { invariant, failure } of e.broken) record(held.get(invariant)!, failure, pageErrors)
-        } else record(results[b], e, pageErrors)
-        recordCalls(results, run)
+  const variants = decls.filter((d) => d.kind === 'behaviour').flatMap((b) => b.cases.map((inputs) => ({ b, inputs, name: nameOf(b, inputs) })))
+  for (const { name } of variants) results.set(name, { name, passed: 0, skipped: 0, failures: [] })
+  for (const { b, inputs, name } of variants)
+    for (let i = 0; i < runs; i++) {
+      const run = new Run(app.open(html), invariants, passed)
+      try {
+        run.start(b, inputs)
+      } catch (e) {
+        if (e instanceof Skip) results.get(name)!.skipped++
+        else if (e instanceof Failure) results.get(name)!.failures.push({ message: e.message, where: e.where, steps: run.steps, errors: run.app.errors })
+        else throw e // a bug in the runner
+      } finally {
+        run.app.close()
       }
     }
-    await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, jobs.length)) }, worker))
-  } finally {
-    await browser.close()
-  }
-  return [...results, ...held.values()]
+  return [...results.values()]
 }
 
-const outcome = (page: Page, { behaviour, inputs }: { behaviour: Behaviour; inputs: Record<string, string> }, run: Run): Promise<unknown> =>
-  withPage(page, () => start(behaviour, run, inputs)).then(
-    () => undefined,
-    (e) => e,
-  )
+/** One run of one behaviour. */
+class Run {
+  /** what it's in the middle of, outermost first. A failure leaves this as it was */
+  steps: Step[] = []
+  /** whether the page is no longer as it loaded */
+  acted = false
 
-function record(result: Result, e: unknown, pageErrors: string[]) {
-  if (e === undefined) {
-    result.passed++
-    return
+  constructor(readonly app: app.App, readonly invariants: Invariant[], readonly passed: (name: string) => void) {}
+
+  /** Runs `b` with values from the page, picked at random from those its `where` allows. */
+  start(b: Behaviour, inputs: Values) {
+    this.checkInvariants('on page load')
+    const values = shuffle(findAll(this.app.doc, b.node))
+      .map((found) => ({ ...found, ...inputs, ...generate(b.generated) }))
+      .find((values) => this.allows(b, values))
+    if (!values) throw new Skip()
+    this.behaviour(b, values)
   }
-  if (e instanceof Skip) {
-    result.skipped++
-    const same = result.skips.find((s) => s.reason === e.message)
-    if (same) same.count++
-    else result.skips.push({ reason: e.message, count: 1 })
-    return
+
+  behaviour(b: Behaviour, values: Values) {
+    this.inside(b.name, values, () => this.all(b.build(values)))
+    this.passed(nameOf(b, values))
   }
-  result.failed++
-  const f = e instanceof Failure ? e : new Failure(e instanceof Error ? e.message : String(e))
-  const same = result.failures.find((r) => r.message === f.message && r.where?.line === f.where?.line)
-  if (same) same.count++
-  else result.failures.push({ message: f.message, where: f.where, trail: f.trail, pageErrors, count: 1 })
-}
 
-function recordCalls(results: Result[], run: Run) {
-  for (const { caller, name, ok } of run.calls) {
-    const result = results.find((r) => r.name === name)!
-    let by = result.calledBy.find((c) => c.name === caller)
-    if (!by) result.calledBy.push((by = { name: caller, passed: 0, failed: 0 }))
-    if (ok) by.passed++
-    else by.failed++
-  }
-}
-
-/** `?`: never checked, neither in its own runs nor when called by another behaviour. Only `✓` is a success. */
-export function verdict(r: Result): '✓' | '✗' | '?' {
-  if (r.failed || r.calledBy.some((c) => c.failed)) return '✗'
-  return r.passed || r.calledBy.some((c) => c.passed) ? '✓' : '?'
-}
-
-export function report(results: Result[]): string {
-  const out: string[] = []
-  for (const r of results) {
-    const mark = verdict(r)
-    if (r.kind === 'invariant') {
-      out.push(`${mark} ${r.name} (invariant): ${r.passed} checks passed, ${r.failed} failed`)
-      if (r.skipped) out.push(`    nothing on the page to check it on: ${r.skipped} checks`)
-      else if (mark === '?') out.push(`    never checked: no behaviour ran`)
-    } else {
-      out.push(`${mark} ${r.name}: ${r.passed} passed, ${r.skipped} skipped, ${r.failed} failed${r.stopped ? `, ${r.stopped} stopped by a failed invariant` : ''}`)
+  /** Whether `b`'s `where` holds for `values`. If it starts by calling another behaviour, that one's has to as well. */
+  allows(b: Behaviour, values: Values): boolean {
+    for (const cmd of b.build(values)) {
+      if (cmd.kind === 'call') return this.canCall(cmd.behaviour, cmd.c)
+      if (cmd.kind !== 'assume') return true
+      if (!this.holds(cmd.cond)) return false
     }
-    for (const c of r.calledBy) out.push(`    called by ${c.name}: ${c.passed} passed, ${c.failed} failed`)
-    if (r.kind === 'behaviour' && mark === '?') out.push(`    every run was ${r.stopped ? 'stopped or ' : ''}skipped, so nothing was checked`)
-    for (const s of r.skips) out.push(`    skipped: ${s.reason}${s.count > 1 ? ` (${s.count} runs)` : ''}`)
-    for (const f of r.failures) {
-      out.push(`    ${f.message}${f.count > 1 ? ` (${f.count} runs)` : ''}`)
-      if (f.where) out.push(`      at ${f.where.file}:${f.where.line}`, `        ${f.where.code}`)
-      for (const t of f.trail) out.push(`      in ${t.name} with ${JSON.stringify(t.c)}`)
-      for (const e of f.pageErrors) out.push(`      page error: ${e}`)
+    return true
+  }
+  canCall = (b: Behaviour, values: Values) => elements(this.app.doc, b.apply(values)).length > 0 && this.allows(b, values)
+
+  all(cmds: Command[]) {
+    for (const cmd of cmds) this.command(cmd)
+  }
+
+  command(cmd: Command) {
+    switch (cmd.kind) {
+      case 'assume': // `allows` checked it
+        return
+      case 'assert':
+        if (!this.holds(cmd.cond)) throw new Failure(cmd.message, cmd.where)
+        return
+      case 'when':
+        if (this.holds(cmd.cond)) this.all(cmd.body)
+        return
+      case 'forAll':
+        for (const values of findAll(this.app.doc, cmd.node)) this.inside(cmd.label, values, () => this.all(cmd.body(values)))
+        return
+      case 'pick': {
+        const values = shuffle(findAll(this.app.doc, cmd.node)).find((values) => cmd.guard(values).every(this.holds))
+        if (!values) throw new Skip()
+        return this.inside(cmd.label, values, () => this.all(cmd.body(values)))
+      }
+      case 'call':
+        if (this.canCall(cmd.behaviour, cmd.c)) return this.behaviour(cmd.behaviour, cmd.c)
+        // before any action it's only a bad pick; after one, the spec led the page here
+        throw this.acted ? new Failure(`the \`where\` of ${cmd.behaviour.name} doesn't hold`, cmd.where) : new Skip()
+      case 'press':
+        if (cmd.name === 'hover') throw new Failure(`hover isn't supported yet`, cmd.where)
+        return this.act(cmd.name, cmd.where, () => (cmd.name === 'click' ? app.click : app.rightClick)(this.only(cmd.node, cmd.where)))
+      case 'type':
+        return this.act('type', cmd.where, () => app.type(this.only(cmd.node, cmd.where), cmd.text))
+      case 'keypress':
+        return this.act(`keypress .${cmd.key}`, cmd.where, () => app.press(this.app.doc, cmd.key))
+      case 'drag':
+        throw new Failure(`drag isn't supported yet`, cmd.where)
     }
   }
-  return out.join('\n')
+
+  act(name: string, where: Where, action: () => string | void) {
+    const problem = action()
+    if (problem) throw new Failure(`can't ${name}: ${problem}`, where)
+    this.acted = true
+    this.checkInvariants(`after ${name} (line ${where.line})`)
+  }
+
+  checkInvariants(when: string) {
+    for (const inv of this.invariants)
+      for (const values of findAll(this.app.doc, inv.node)) {
+        const { guard, body } = inv.build(values)
+        if (guard.every(this.holds)) this.inside(`${inv.name}, ${when}`, values, () => this.all(body))
+      }
+  }
+
+  holds = (cond: Cond): boolean => {
+    const count = (p: PNode | number) => (typeof p === 'number' ? p : elements(this.app.doc, p).length)
+    switch (cond.kind) {
+      case 'some':
+        return count(cond.node) > 0
+      case 'none':
+        return count(cond.node) === 0
+      case 'count':
+        return count(cond.l) === count(cond.r)
+      case 'known':
+        return cond.ok
+      case 'fits': {
+        const read = new Set(elements(this.app.doc, cond.read))
+        return elements(this.app.doc, cond.node).every((el) => read.has(el))
+      }
+      case 'invalid':
+        throw new Failure(cond.message, cond.where)
+    }
+  }
+
+  /** The one element an action is for. */
+  only(node: PNode, where: Where): HTMLElement {
+    const found = elements(this.app.doc, node)
+    if (found.length !== 1) throw new Failure(`expected exactly 1 element matching ${display(node)}, found ${found.length}`, where)
+    return found[0] as HTMLElement
+  }
+
+  inside(name: string, values: Values, f: () => void) {
+    this.steps.push({ name, values })
+    f()
+    this.steps.pop()
+  }
+}
+
+function shuffle<T>(list: T[]): T[] {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[list[i], list[j]] = [list[j], list[i]]
+  }
+  return list
 }

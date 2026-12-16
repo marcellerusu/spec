@@ -1,53 +1,297 @@
+// Runs small specs against small pages, in a real browser.
+
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
-import { compile } from '../src/lang/compile.ts'
-import { run, verdict } from '../src/run.ts'
+import { after, before, describe, test } from 'node:test'
+import { openRunner } from '../src/browser.ts'
 
-describe('run', () => {
-  test('a run starts with the mouse off the page', async () => {
-    const app = `<body data-n="0"><button style="position: fixed; inset: 0"></button><script>
-      onkeydown = () => (document.body.dataset.n = document.querySelector('button:hover') ? 1 : 2)</script>`
-    const results = await run(
-      compile(`behaviour over() { hover <button /> keypress .up assert some(<body data-n={1} />) }
-        behaviour off() { keypress .up assert some(<body data-n={2} />) }`),
-      `data:text/html,${encodeURIComponent(app)}`,
-      { runs: 2, concurrency: 1 },
-    )
-    assert.deepEqual(results.map((r) => [r.name, r.passed]), [['over', 2], ['off', 2]])
+const HEADER = `
+enum State { init, open, flagged }
+pattern cell(x: nat, y: nat, state: State, mine: bool) is
+  <any data-x={x} data-y={y} data-state={state} data-is-mine={mine} />
+pattern around(x: nat, y: nat, state: State, mine: bool) is
+  <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} data-state={state} data-is-mine={mine} />
+`
+const cell = (x: number | string, y: number | string, state: string, mine: string) =>
+  `<b data-x="${x}" data-y="${y}" data-state="${state}" data-is-mine="${mine}">.</b>`
+
+let runner: Awaited<ReturnType<typeof openRunner>>
+before(async () => void (runner = await openRunner()))
+after(() => runner.close())
+
+const run = (page: string, spec: string, runs = 1) => runner.run(HEADER + spec, 'a.spec', `<!doctype html><body>${page}</body>`, runs)
+
+/** The conditions that don't hold on the page. */
+async function wrong(page: string, conds: string[]) {
+  const results = await run(page, conds.map((cond, i) => `behaviour b${i}() { assert ${cond} }`).join('\n'))
+  return conds.filter((_, i) => !results[i].passed)
+}
+async function holds(page: string, { yes = [], no = [] }: { yes?: string[]; no?: string[] }) {
+  assert.deepEqual(await wrong(page, [...yes, ...no]), no)
+}
+
+/** Every set of values a behaviour with these parameters can start with. */
+async function reads(page: string, params: string, pattern: string) {
+  const [r] = await run(page, `behaviour b(${params}) where some(${pattern}) { assert 1 == 2 }`, 60)
+  return [...new Set(r.failures.map((f) => JSON.stringify(f.steps[0].values)))].sort().map((s) => JSON.parse(s))
+}
+
+/** Checks that a spec with one behaviour always passes, is always skipped, or always fails with a message. */
+async function expect(outcome: 'pass' | 'skip' | RegExp, page: string, spec: string, runs = 10) {
+  const r = (await run(page, spec, runs)).at(-1)!
+  if (outcome === 'pass') assert.deepEqual([r.failures, r.skipped, r.passed > 0], [[], 0, true], spec)
+  else if (outcome === 'skip') assert.deepEqual([r.failures, r.skipped], [[], runs], spec)
+  else {
+    assert.equal(r.failures.length, runs, spec)
+    for (const f of r.failures) assert.match(f.message, outcome)
+  }
+  return r
+}
+
+describe('patterns', () => {
+  test('tags and attributes', () =>
+    holds(`<table><tr><td data-x="1" data-state="open" class="extra"></td></tr></table><p data-label='say "hi" ] \\ there'></p>
+      <button disabled>a</button><my-cell><x-b></x-b></my-cell>`, {
+      yes: ['some(<any data-state="open" />)', 'some(<td data-state="open" />)', String.raw`some(<any data-label={"say \"hi\" ] \\ there"} />)`,
+        'len(<button disabled />) == 1', 'some(<my-cell><x-b /></my-cell>)'],
+      no: ['some(<div data-state="open" />)', 'some(<any data-state="init" />)', 'some(<any data-flag="yes" />)', 'some(<button hidden />)'],
+    }))
+
+  test('children are descendants at any depth, and the outermost element is the match', () =>
+    holds(`<div id="a"><p><b data-m="1"></b><b data-m="1"></b></p></div>`, {
+      yes: ['some(<div><b data-m="1" /></div>)', 'len(<div><b /></div>) == 1', 'some(<div><b /></div> & <any id="a" />)'],
+      no: ['some(<p><div /></p>)'],
+    }))
+
+  test('text is the whole text of the element or of something inside it', async () => {
+    for (const inside of ['Save', '\n  Save ', '<i></i>Save', '<b>Sa</b>ve', '<i>Save</i> (3)', 'Save <i>3</i>'])
+      await holds(`<button>${inside}</button>`, { yes: ['some(<button>Save</button>)'] })
+    for (const inside of ['Save as', 'save', 'Unsaved', '']) await holds(`<button>${inside}</button>`, { no: ['some(<button>Save</button>)'] })
   })
 
-  test('every case of an input is run and reported on its own', async () => {
-    const results = await run(
-      compile(`enum Input { mouse, key }
-        behaviour inner(input: Input) { match input { .mouse {} .key { assert some(<nope />) } } }
-        behaviour outer(input: Input) { inner(input) }`),
-      'data:text/html,<p>',
-      { runs: 3, concurrency: 1 },
-    )
-    assert.deepEqual(results.map((r) => [r.name, r.passed, r.failed, r.calledBy]), [
-      ['inner(input: .mouse)', 3, 0, [{ name: 'outer(input: .mouse)', passed: 3, failed: 0 }]],
-      ['inner(input: .key)', 0, 3, [{ name: 'outer(input: .key)', passed: 0, failed: 3 }]],
-      ['outer(input: .mouse)', 3, 0, []],
-      ['outer(input: .key)', 0, 3, []],
+  test('numbers compare as numbers', async () => {
+    await holds(`<b data-x="3.0"></b>`, { yes: ['some(<any data-x={3} />)', 'some(<any data-x={2..=4} />)'], no: ['some(<any data-x={4..=5} />)', 'some(<any data-x="3" />)'] })
+    for (const bad of ['', 'abc', '0x3', ' 3 ', '1e1', 'Infinity']) await holds(`<b data-x="${bad}"></b>`, { no: ['some(<any data-x={-1000..=1000} />)'] })
+  })
+
+  test('ranges', async () => {
+    const range = (r: string) => `some(<any data-x={${r}} />)`
+    await holds(`<b data-x="4"></b>`, { yes: ['0..5', '0..=4', '4..5', '4..=4'].map(range), no: ['0..4', '0..=3', '5..9', '4..4', '9..0'].map(range) })
+    await holds(`<b data-x="3.5"></b>`, { yes: ['0..4', '3.5..4'].map(range), no: ['0..=3'].map(range) })
+    await holds(`<b data-x="-1"></b>`, { yes: ['1 - 2..=1 + 1', '-1..0'].map(range), no: ['-1 + 1..2 * 2'].map(range) })
+  })
+
+  test('_ needs a valid value', async () => {
+    const any = ['some(cell(x: 0, y: 0, _, _))']
+    await holds(`<b data-x="0" data-y="0" data-state="init"></b>`, { no: any })
+    await holds(cell(0, 0, 'init', 'maybe'), { no: any })
+    await holds(cell(0, 0, 'exploded', 'false'), { no: any })
+    await holds(cell(0, 0, 'open', 'true'), { yes: any })
+  })
+
+  test('&: one element matches every part', async () => {
+    await holds(cell(2, 0, 'init', 'false'), {
+      yes: ['some(cell(_, _, state: .init, _) & <any data-x={1..=3} />)'],
+      no: ['some(cell(_, _, state: .init, _) & <any data-x={3..=5} />)', 'some(cell(_, _, state: .open, _) & <any data-state="init" />)'],
+    })
+    const both = 'some(<any><span /></any> & <div><i /></div>)'
+    for (const page of ['<div><span></span><i></i></div>', '<div><i></i><span></span></div>']) await holds(page, { yes: [both] })
+    for (const page of ['<div><i></i></div>', '<div><span></span></div>', '<p><span></span><i></i></p>']) await holds(page, { no: [both] })
+  })
+})
+
+describe('reading values', () => {
+  test('are typed, distinct, and left out when not valid', async () => {
+    assert.deepEqual(await reads(['3.0', '4', '4', '-1', '1.5', 'x', ''].map((x) => `<b data-x="${x}"></b>`).join(''), 'x: nat', '<b data-x={x} />'), [{ x: 3 }, { x: 4 }])
+    assert.deepEqual(await reads(`<p data-v=" A 1"></p><p data-v=""></p><p></p>`, 'v: string', '<p data-v={v} />'), [{ v: ' A 1' }, { v: '' }])
+    assert.deepEqual(await reads(`<p data-v="true"></p><p data-v="yes"></p>`, 'v: bool', '<p data-v={v} />'), [{ v: true }])
+    assert.deepEqual(await reads(`<p data-v="open"></p><p data-v="shut"></p>`, 'v: State', '<p data-v={v} />'), [{ v: 'open' }])
+  })
+
+  test('the same parameter in two places has one value', async () => {
+    assert.deepEqual(await reads(`<b data-x="1" data-z="1"></b><b data-x="2" data-z="9"></b>`, 'x: nat', '<b data-x={x} data-z={x} />'), [{ x: 1 }])
+    assert.deepEqual(await reads(`<p data-d="a">a</p><p data-d="b">c</p><p data-d=" d ">d</p>`, 'd: string', '<p data-d={d}>{d}</p>'), [{ d: ' d ' }, { d: 'a' }])
+  })
+
+  test('from nested elements', async () =>
+    assert.deepEqual(await reads(`<ul data-r="0"><li data-x="5"></li><li data-x="6"></li></ul>`, 'r: nat, x: nat', '<ul data-r={r}><li data-x={x} /></ul>'), [{ r: 0, x: 5 }, { r: 0, x: 6 }]))
+
+  test('from text: the whole text of the element, spaces squashed, never empty', async () => {
+    assert.deepEqual(await reads(`<p> buy \n <b>oat</b>  milk </p><p> </p>`, 't: string', '<p>{t}</p>'), [{ t: 'buy oat milk' }])
+    assert.deepEqual(await reads(`<p>3</p><p> 04 </p><p>x</p><p>-1</p>`, 'n: nat', '<p>{n}</p>'), [{ n: 3 }, { n: 4 }])
+  })
+
+  test('what is read finds its element again, whatever it contains', async () => {
+    for (const v of ['in-progress', `&quot;]\\ '`, 'a&#10;b', 'a&#13;1', '&lt;i>', ' a  b '])
+      await expect('pass', `<p data-v="${v}">${v}</p><p>other</p>`, `
+        behaviour b(v: string, t: string) where some(<p data-v={v}>{t}</p>) { assert len(<p data-v={v} />) == 1 and len(<p>{t}</p>) == 1 }`)
+  })
+})
+
+describe('conditions', () => {
+  test('len', () =>
+    holds(cell(0, 0, 'init', 'false') + cell(1, 0, 'init', 'true') + cell(2, 0, 'open', 'false'), {
+      yes: ['len(cell(_, _, state: .init, _)) == 8 - 2 * 3', 'len(cell(_, _, state: .flagged, _)) == 0', 'len(cell(_, _, state: .open, _)) == len(cell(_, _, _, mine: true))'],
+      no: ['len(cell(_, _, state: .init, _)) == 3', 'len(cell(_, _, state: .init, _)) == len(cell(_, _, _, mine: true))'],
+    }))
+
+  test('comparing values', () =>
+    holds('', {
+      yes: ['true == true', 'true != false', '"a" != "b"', '1 + 2 == 3', '2 - 3 == -1', 'State.open == State.open', '.init != State.open'],
+      no: ['true == false', '"a" == "A"', '1 != 1', 'State.open == .init', '1 == 1 and none(<body />)'],
+    }))
+
+  test('a computed nat that is negative fails the run, if it is reached', async () => {
+    const b = (body: string) => `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init, _)) ${body}`
+    const page = cell(0, 0, 'init', 'false')
+    for (const body of [
+      `and none(cell(x: x - 1, y, _, _)) {}`,
+      `{ click cell(x: x - 1, y, _, _) }`,
+      `{ for cell(x: a, _, _, _) in all(cell(x: x - 1, y, _, _)) {} }`,
+      `{ for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where none(cell(x: a - 1, y, _, _)) {} }`,
+      `{ pick cell(x: a, _, _, _) in all(cell(_, _, _, _)) where none(cell(x: a - 1, y, _, _)) }`,
     ])
+      await expect(/`x` is a nat, got -1/, page, b(body))
+    await expect('skip', page, b(`and some(cell(x, y, state: .open, _)) and none(cell(x: x - 1, y, _, _)) {}`))
+    await expect('pass', page + cell(1, 0, 'open', 'false'), b(`{ assert none(cell(x: x + 5, y, _, _)) }`))
+  })
+})
+
+describe('behaviours', () => {
+  test('only start with values the whole where allows', async () => {
+    const page = cell(0, 0, 'init', 'true') + cell(1, 0, 'init', 'false') + cell(5, 5, 'init', 'false')
+    await expect('pass', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init, _)) and none(around(x, y, _, mine: true)) { assert x == 5 and y == 5 }`)
+    await expect('skip', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {}`)
+    await expect('skip', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) and x == 9 {}`)
   })
 
-  test('only what was checked, directly or by a call, is a success', async () => {
-    const results = await run(
-      compile(`behaviour never() where some(<nope />) {}
-        behaviour called() where some(<b />) {}
-        behaviour caller() { keypress .up called() }
-        behaviour fails() { assert some(<nope />) }
-        invariant unmatched(x: nat) where some(<nope data-x={x} />) { assert some(<p />) }`),
-      `data:text/html,${encodeURIComponent(`<p><script>onkeydown = () => document.body.append(document.createElement('b'))</script>`)}`,
-      { runs: 2, concurrency: 1 },
-    )
-    assert.deepEqual(results.map((r) => [r.name, r.passed, verdict(r)]), [
-      ['never', 0, '?'],
-      ['called', 0, '✓'], // skipped on its own, but `caller` ran it
-      ['caller', 2, '✓'],
-      ['fails', 0, '✗'],
-      ['unmatched', 0, '?'],
-    ])
+  const OPENED = `behaviour opened(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {}`
+  const ANY = `(x: nat, y: nat) where some(cell(x, y, _, _))`
+
+  test('a call at the start adds its where, also in a match', async () => {
+    const page = cell(0, 0, 'init', 'false') + cell(1, 0, 'open', 'false')
+    await expect('pass', page, `${OPENED} behaviour b${ANY} { opened(x, y) assert x == 1 }`)
+    await expect('pass', page, `${OPENED} enum I { a } behaviour b(x: nat, y: nat, i: I) where some(cell(x, y, _, _)) { match i { .a { opened(x, y) } } assert x == 1 }`)
   })
+
+  test('a call whose where does not hold skips the run before any action, and fails it after one', async () => {
+    const page = cell(0, 0, 'init', 'false')
+    await expect('skip', page, `${OPENED} behaviour b${ANY} { assert 1 == 1 opened(x, y) }`)
+    await expect(/the `where` of opened doesn't hold/, page, `${OPENED} behaviour b${ANY} { click cell(x, y, _, _) opened(x, y) }`)
+  })
+
+  test('for: reads the page when reached, and its list stays as it was', async () => {
+    const open = `<script>onclick = (e) => (e.target.dataset.state = 'open')</script>`
+    await expect('pass', cell(0, 0, 'init', 'false') + cell(1, 0, 'init', 'false') + cell(9, 9, 'init', 'false') + open, `behaviour b() {
+      for cell(x, y, _, _) in all(cell(_, _, state: .init, _)) where y == 0 { click cell(x, y, _, _) }
+      assert len(cell(_, _, state: .init, _)) == 1
+    }`)
+    await expect(/doesn't fit/, cell(0, 0, 'open', 'false') + `<b data-state="open"></b>`, `behaviour b() { for cell(x, _, _, _) in all(<any data-state="open" />) {} }`)
+  })
+
+  test('pick: one match for the rest of the block', async () => {
+    const page = cell(1, 0, 'open', 'true') + cell(5, 5, 'open', 'false') + cell(0, 0, 'open', 'false')
+    const pick = `pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _)) where none(around(x: i, y: j, _, mine: true))`
+    await expect('pass', page, `behaviour b() { ${pick} assert i == 5 and j == 5 }`)
+    await expect('skip', cell(0, 0, 'init', 'false'), `behaviour b() { ${pick} }`)
+  })
+
+  test('every combination of enum inputs is run, and other inputs are generated', async () => {
+    const results = await run(`<p data-x="7">`, `enum I { a, b } behaviour t(x: nat, i: I, s: string, n: nat, on: bool) where some(<p data-x={x} />) { assert 1 == 2 }`, 20)
+    assert.deepEqual(results.map((r) => [r.name, r.failures.length]), [['t(i: .a)', 20], ['t(i: .b)', 20]])
+    const { x, i, s, n, on } = results[1].failures[0].steps[0].values
+    assert.deepEqual([x, i, typeof s, typeof n, typeof on], [7, 'b', 'string', 'number', 'boolean'])
+    assert.ok(new Set(results[1].failures.map((f) => f.steps[0].values.s)).size > 10)
+  })
+
+  test('match runs the block for the case', async () =>
+    void await expect('pass', cell(0, 0, 'open', 'true') + cell(1, 0, 'init', 'false'), `behaviour b() {
+      for cell(_, _, state, mine) in all(cell(_, _, _, _)) { match state { .init { assert mine == false } .open { assert mine == true } .flagged { assert 1 == 2 } } }
+    }`))
+
+  test('count as passed each time they get to the end, also when called', async () => {
+    const results = await run(`<p>`, `behaviour never() where some(<nope />) {} behaviour called() {} behaviour caller() { called() }`, 2)
+    assert.deepEqual(results.map((r) => [r.name, r.passed, r.skipped]), [['never', 0, 2], ['called', 4, 0], ['caller', 2, 0]])
+  })
+
+  test('a failure says where it was, and with which values', async () => {
+    const r = await expect(/^assert failed$/, cell(3, 4, 'open', 'false'), `behaviour b() { c() }
+behaviour c() {
+  for cell(x, y, _, _) in all(cell(_, _, _, _)) {
+    assert none(cell(x, y, _, _))
+  }
+}`)
+    assert.deepEqual(r.failures[0].where, { file: 'a.spec', line: 10, code: 'assert none(cell(x, y, _, _))' })
+    assert.deepEqual(r.failures[0].steps, [{ name: 'c', values: {} }, { name: 'for cell(x, y, _, _) in all(cell(_, _, _, _))', values: { x: 3, y: 4 } }])
+  })
+})
+
+describe('invariants', () => {
+  const FINE = `invariant fine(x: nat) where some(<any data-x={x} />) { assert none(<any data-x={x} data-bad />) }`
+  const steps = async (page: string) => {
+    const [r] = await run(page, `behaviour b() { click <button /> keypress .up } ${FINE}`)
+    return r.failures.map((f) => f.steps.map((s) => s.name))
+  }
+
+  test('are checked for every match, on load and after every action', async () => {
+    const page = (button: string, more = '') => `<p data-x="1"></p><p data-x="2" ${button && `id="p"`} ${more}></p><button onclick="${button}">b</button>`
+    assert.deepEqual(await steps(page('')), [])
+    assert.deepEqual(await steps(page('', 'data-bad')), [['fine, on page load']])
+    assert.deepEqual(await steps(page(`p.dataset.bad = ''`)), [['b', 'fine, after click (line 7)']])
+    assert.deepEqual(await steps(page('') + `<script>onkeydown = () => (document.querySelector('p').dataset.bad = '')</script>`), [['b', 'fine, after keypress .up (line 7)']])
+  })
+})
+
+describe('actions', () => {
+  const button = (onclick: string, more = '') => `<button data-state="init" onclick="${onclick}" ${more}>b</button>`
+  const OPENS = `this.dataset.state = 'open'`
+  const CLICK = `behaviour b() { click <button /> assert some(<button data-state="open" />) }`
+
+  test('an app has to update before its event handler returns', async () => {
+    await expect('pass', button(OPENS), CLICK)
+    for (const later of ['setTimeout', 'queueMicrotask']) await expect(/^assert failed$/, button(`${later}(() => ${OPENS})`), CLICK)
+  })
+
+  test('need exactly one element', async () => {
+    for (const action of ['click <b />', 'right click <b />', 'type "a" <b />'])
+      for (const [page, n] of [['', 0], ['<b>1</b><b>2</b>', 2]] as const) await expect(new RegExp(`expected exactly 1 element matching <b />, found ${n}`), page, `behaviour b() { ${action} }`)
+  })
+
+  test(`refuse what a user can't do`, async () => {
+    await expect(/can't click: it isn't visible/, button(OPENS, 'hidden'), CLICK)
+    await expect(/can't click: it's disabled/, button(OPENS, 'disabled'), CLICK)
+    for (const field of ['<input type="checkbox">', '<input readonly>', '<input disabled>', '<fieldset disabled><input></fieldset>', '<button>b</button>'])
+      await expect(/can't type: it isn't something you can type into/, field, `behaviour b() { type "x" ${field.includes('input') ? '<input />' : '<button />'} }`)
+  })
+
+  test('right click is a contextmenu, not a click', async () =>
+    void await expect('pass', button(OPENS, `oncontextmenu="this.dataset.state = 'flagged'"`), `behaviour b() { right click <button /> assert some(<button data-state="flagged" />) }`))
+
+  test('type replaces what is there, with any string or nat', async () =>
+    void await expect('pass', `<input value="old" oninput="p.textContent = p.dataset.v = this.value"><p id="p"></p>`, `
+      behaviour b(s: string, n: nat) {
+        type s <input /> assert some(<p data-v={s}>{s}</p>)
+        type n <input /> assert some(<p data-v={n}>{n}</p>)
+        type "" <input /> assert some(<p data-v="" />)
+      }`, 50))
+
+  test('keypress goes where the focus is, and enter submits a form unless prevented', async () => {
+    const form = (keydown = '') => `<form onsubmit="event.preventDefault(); this.dataset.sent = this.q.value"><input name="q" onkeydown="${keydown}"></form>`
+    const spec = `behaviour b() { type "x" <input /> keypress .enter assert some(<form data-sent="x" />) }`
+    await expect('pass', form(), spec)
+    await expect(/^assert failed$/, form('event.preventDefault()'), spec)
+    await expect('pass', `<script>onkeydown = (e) => (document.body.dataset.key = e.key + e.target.tagName)</script>`, `behaviour b() { keypress .up assert some(<body data-key="ArrowUpBODY" />) }`)
+  })
+
+  test('hover and drag say they are not supported', async () => {
+    await expect(/hover isn't supported yet/, '<b>', `behaviour b() { hover <b /> }`)
+    await expect(/drag isn't supported yet/, '<b>', `behaviour b() { drag <b /> to <b /> }`)
+  })
+
+  test('errors in the app are reported with the failure', async () => {
+    const r = await expect(/^assert failed$/, button(`throw new Error('oops')`), CLICK)
+    assert.match(r.failures[0].errors[0], /oops/)
+  })
+
+  test('every run starts from a fresh app', async () =>
+    void await expect('pass', button(`localStorage.n = window.n = 1`) + `<script>if (localStorage.n || window.n) document.body.dataset.stale = ''</script>`, `behaviour b() { assert none(<body data-stale />) click <button /> }`))
 })

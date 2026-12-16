@@ -22,6 +22,9 @@ The spec is the source of truth. The loop:
   limitation: it is what makes behaviours checkable from the outside, whatever
   the implementation. The DOM defines the domain too. For example, the board is
   whatever cells exist, so specs contain no bounds checks.
+- **The app updates before its event handler returns.** The runner never waits: right
+  after an action, it checks the page as it is. An update that comes later, from a
+  timer, a promise or a request, is too late, and the assertion fails.
 - **Unspecified behaviour is the spec author's responsibility.** Whatever the spec
   doesn't constrain, the generated app is free to choose. Example: `expand` below
   only asserts "not `init`", so a flagged cell may stop the cascade or may not.
@@ -193,12 +196,9 @@ doesn't have to be repeated in an attribute.
   `<button><b>Save</b> (3)</button>`. So an element is found again by what was read from it.
 - It works for every type: `<any role="status">{count}</any>` reads a `nat`. Text
   that doesn't convert doesn't match.
-- **Reading has to give one answer.** In `<li><b>milk</b><button>x</button></li>`,
-  `<li><any>{desc}</any></li>` could read `milk` or `x`, so the run fails. Say which
+- **Make sure reading has one answer.** In `<li><b>milk</b><button>x</button></li>`,
+  `<li><any>{desc}</any></li>` could read `milk` or `x`, and a run gets either. Say which
   element is meant: `<li><b>{desc}</b></li>`.
-  - Elements with the same text (`<p><b>milk</b></p>`) are one answer.
-  - It's also fine if the other values read tell them apart, e.g.
-    `<ul><li data-id={id}>{desc}</li></ul>`.
 - Only elements are read: `<li><any>{desc}</any></li>` doesn't see the `milk` in
   `<li>milk <button>x</button></li>`. It needs an element of its own.
 - It can't be mixed with other text: `<p>{n} items left</p>` is an error. Neither can
@@ -425,8 +425,8 @@ doesn't come from the page, so the runner supplies it.
 |---|---|
 | `click p` | Click the one element matching `p`. |
 | `right click p` | The same, with the right mouse button. |
-| `hover p` | Move the mouse over the one element matching `p`. |
-| `drag p to q` | Drag the one element matching `p` onto the one matching `q`. |
+| `hover p` | Move the mouse over the one element matching `p`. Not supported yet. |
+| `drag p to q` | Drag the one element matching `p` onto the one matching `q`. Not supported yet. |
 | `type text p` | Replace what's in the one field matching `p` with `text`, a string literal or a variable. |
 | `keypress .key` | Press a key. |
 | `assert cond` | Fail the test if `cond` is false. |
@@ -435,78 +435,41 @@ doesn't come from the page, so the runner supplies it.
 | `match name { .case { ... } }` | Run the block for the case `name` is. |
 | `name(args)` | Call another behaviour. |
 
-### `click` and `right click`
+### Actions
 
-- `p` must match **exactly one** element, or the run fails.
-- They're real clicks. For `right click` the browser fires `contextmenu` (not
-  `click`), e.g. to flag a cell.
-- The runner then waits for the page to **settle** before carrying on: no DOM
-  changes, and no short timers or requests still pending. If that takes more than
-  5s, the run fails. The exact rule is in [Settling](#settling).
+Actions are events sent by a script, not a real mouse and keyboard. Only what's
+described here happens.
 
-### `hover`
+- `click`, `right click` and `type` need **exactly one** matching element, and it has to
+  be visible, or the run fails.
+- The invariants are checked after each action.
 
-- `p` must match **exactly one** element, or the run fails.
-- It moves the real mouse, so `:hover` and mouse events work as they do for a
-  user. The mouse stays there until another `hover`, a click or a `drag` moves it.
-- Every run starts with the mouse off the page.
-- The runner then waits for the page to settle, the same as after a `click`.
+**`click p`** focuses the element and clicks it. A disabled one fails the run. The browser
+does what it does for any click, e.g. a submit button submits its form. There are no
+`mousedown`, `mouseup` or pointer events, and it isn't noticed if something covers the
+element.
 
-### `drag`
+**`right click p`** sends `contextmenu`.
 
-```
-drag ticket(title) to column(status)
-```
+**`type text p`** focuses the field, replaces its value and sends one `input` event.
 
-- `p` and `q` must each match **exactly one** element, or the run fails.
-- It's the real mouse: it presses in the middle of `p`, moves to the middle of `q` in a
-  few steps, and lets go there. So it works for HTML drag and drop
-  (`draggable`, `drop`) and for apps that follow mouse or pointer events.
-- It only does the gesture. What dropping means is up to the app, so `assert` it.
-- `q` can be where `p` already is.
-- The mouse stays where it let go, as after a `hover`.
-- `to` isn't a reserved word: it can still be a name.
-- It's **one action**: the runner waits for the page to settle, and checks the
-  invariants, after the drop, not during the drag.
-
-### `type`
-
-```
-type "hello" <input name="search" />
-keypress .enter
-```
-
-- `p` must match **exactly one** element, or the run fails. It also has to be
-  something you can type text into: a text-like `<input>` (`text`, `search`, `url`,
-  `tel`, `email`, `password` or `number`), a `<textarea>` or a `contenteditable`
-  element, and not disabled or read-only.
-- **It replaces what's there.** It clicks the element, selects its contents and types
-  over them. `type "" p` clears it.
-- The text is a string literal, or a `string` or `nat` variable: a parameter, or a name
-  from a `for` or `pick`. `type desc <input />` types the value of `desc`, and a `nat` is
-  typed as its digits. Any other type is a compile error.
-- A line break in a variable's value is typed as `.enter`.
-- Every character is a real key press. The element keeps the focus afterwards, so a
-  `keypress` goes to it.
-- It's **one action**: the runner waits for the page to settle, and checks the
-  invariants, once the whole text is typed, not after each character.
+- The field is a text-like `<input>` or a `<textarea>` that isn't disabled or read-only.
+- The text is a string literal, or a `string` or `nat` variable. Any other type is a
+  compile error. `type "" p` clears the field.
 - Patterns see attributes and text, not what's in a field. Assert on what the app does
   with the text.
 
-### `keypress`
-
-```
-hover cell(x, y, _, _)
-keypress .space
-```
+**`keypress .key`** sends `keydown` and `keyup` to the element that has the focus, or to
+the `<body>`.
 
 - The keys are `.space`, `.enter`, `.escape`, `.tab`, `.backspace`, `.delete`,
   `.up`, `.down`, `.left` and `.right`. Any other is a compile error.
-- **It has no target.** A key goes to the page, and the app decides which element
-  it's about. If that's the one under the mouse, say so with a `hover` first.
-- It's a real key press, so the browser does what it normally does: after a
-  `click` on a `<button>`, `.space` clicks it again, unless the app prevents that.
-- The runner then waits for the page to settle, the same as after a `click`.
+- `.enter` in an `<input>` submits its form, unless the app prevents the `keydown`. No other
+  key does anything by itself: `.tab` doesn't move the focus, and `.space` doesn't click a
+  button.
+
+**`hover p`** and **`drag p to q`** are in the language, but the runner doesn't support them
+yet: a run that gets to one fails.
 
 ### `for ... in all`
 
@@ -571,8 +534,7 @@ invariant cells_are_unique(x: nat, y: nat)
 ```
 
 - Something that's true of the page all the time, not something the user does.
-  It's checked on page load and after every action, once the page has settled,
-  whichever behaviour is running.
+  It's checked on page load and after every action, whichever behaviour is running.
 - It's written like a behaviour, but **`where` means every match**, not one
   picked at random.
 - The body can only contain `assert`, `for` and `match`, nested in any way: it looks
@@ -582,9 +544,8 @@ invariant cells_are_unique(x: nat, y: nat)
 - Use one for what has to hold in every state (e.g. cells are unique). It's
   stricter than an `assert` in a behaviour: it removes freedom from the app in
   every state a run can reach.
-- **A failure belongs to the invariant, not the behaviour that was running.** The
-  run stops there and is counted as `stopped`, neither passed nor failed. The
-  report says which action broke it, or that it was already broken on page load.
+- A failure fails the run. The report says which invariant it was, and which action broke
+  it, or that it was already broken on page load.
 
 ## Names
 
@@ -612,115 +573,53 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 
 ## Running
 
-`npx tsx src/cli.ts app.spec app.html [--runs N] [--concurrency N]`
+`npx tsx src/cli.ts app.spec app.html [--runs N]`
 
 - Every behaviour in the spec file (and every case of its enum [inputs](#inputs)) runs
-  against the one generated app, 20 times by default, starting from whatever page
-  it renders when it loads.
-- **Each run reloads the page.** Runs are independent. To reach later states, a
-  behaviour calls others and uses `pick`, as `play_game` in `examples/minesweeper.spec`
-  does.
-- Runs go in parallel on separate pages (`--concurrency`, default: up to 8).
-- Reproducing a specific random layout is not a goal for now.
+  against the app, 20 times by default.
+- **Each run starts from a fresh copy of the app**, with empty storage. To reach later
+  states, a behaviour calls others and uses `pick`, as `play_game` in
+  `examples/minesweeper.spec` does.
+- The app is one HTML file that's ready as soon as it's parsed.
+- An app that never finishes handling an event hangs the runner.
 
 ### The report
 
-- Each behaviour gets its passed, skipped and failed counts. The exit code is 1
-  if anything failed, or was never checked (`?`, below).
-- Failures are grouped by assertion line and show:
-  - the spec line that failed,
-  - the variable values each behaviour (and each `for`) was running with
-    (`in expand with {...}`),
-  - any JS errors the page threw.
-- Skipped runs are grouped by reason (e.g. `nothing on the page matches ...`).
-- **Calls between behaviours are reported too**, under the one that was called:
-  `called by play_game: 20 passed, 0 failed`. It counts calls, not runs.
-- For an invariant, the report counts checks, not runs.
-- `?` means nothing was actually checked: a behaviour where every run was skipped
-  and which no other behaviour called, or an invariant that never had a match to
-  check. It counts as a failure: otherwise an app with an empty page would pass.
+- Each behaviour gets its passed, skipped and failed counts. `passed` goes up each time the
+  behaviour gets to its end, also when another one called it.
+- A failure shows the spec line, the values of each behaviour, `for`, `pick` and invariant it
+  was in (`in expand with {...}`), and any JS errors in the app. The same failure is shown
+  once.
+- `?` means nothing was checked: every run was skipped, and no other behaviour called it. It
+  counts as a failure: otherwise an app with an empty page would pass.
+- Exit code 0: everything passed. 1: something failed, or was never checked. 2: wrong usage,
+  or a mistake in the spec.
 
-## Implementation notes
+## Implementation
 
-How the current implementation does it. None of this is part of the language.
+None of this is part of the language.
 
-### Compiling
+| File | What it does |
+|---|---|
+| `src/cli.ts` | Reads the files, prints the results. |
+| `src/browser.ts` | Opens a browser and loads the rest into an empty page. |
+| `src/run.ts` | Runs a spec: every behaviour, one command at a time. |
+| `src/app.ts` | Opens the app in an iframe, and acts on it. |
+| `src/dom.ts` | Finds the elements that match a pattern, and reads their values. |
+| `src/lang/` | Compiles a spec into commands and patterns, which are plain data (`src/commands.ts`, `src/pattern.ts`). |
 
-`src/lang/` compiles a `.spec` file into the runtime's data (patterns,
-conditions, commands, behaviours), which `src/runtime.ts` interprets.
-
-- **Checked at compile time:** every behaviour is built once with stand-in
-  values, entering every `for` body, every block of a `match` and everything after
-  a `pick`. That catches:
-  - names, labels and argument counts,
-  - types and enum cases (except whether a computed number is a `nat`),
-  - reusing a name,
-  - reading values back through a pattern that computes with its parameters
-    (`x - 1`),
-  - parameters that come from the page, but not from one `some(...)`.
-
-  Errors report `file:line`.
-- Every command records the spec line it came from, for error messages.
-- **Compiled as:**
-  - `where` → the pattern that lists the candidates + leading `assume`s.
-  - the `where` of a `for` → `when`.
-  - `match` → the commands of the block for its case. The value is known when a
-    body is built, so nothing is left to decide while it runs.
-  - `for d in all(p)` → `forAll` of `p` and `d` combined, preceded by a check
-    that every element of `p` fits `d`.
-
-### Matching
-
-- **Matching runs in the browser.** Node sends the pattern as plain data
-  (e.g. `2..=4` → `{$range: {lo: 2, hi: 4, inclusive: true}}`). The
-  matching code runs in the page, and handles CSS, numbers and nesting there.
-- **CSS narrows, JS decides.** Strings compare in CSS, always quoted and escaped
-  (`[data-state="open"]`). For numbers and ranges, CSS only checks that the
-  attribute is present (`[data-x]`), and JS converts the value and compares it.
-  Ranges are never expanded into lists of values. Revisit only if this turns out
-  to be slow.
-- The root is matched with CSS, then children are checked against its descendants
-  in JS. That's equivalent to `a:has(b)`, and variables can be read from any level.
-- `click`, `right click`, `hover` and `drag` use the same code as a Playwright custom selector
-  engine.
-
-### Round trips
-
-Conditions and values read from the page go through `page.evaluate`, so many can
-be checked at once:
-
-- `where` is checked for every candidate in one round trip.
-- Commands that only read the page (`assert`, a `for` whose block only asserts)
-  have all their conditions checked in one round trip, then replayed in order, so
-  the reported failure is the same.
-- All invariants are checked together, in two round trips (read the matches, then
-  check their conditions). One with a `for` takes more: the `for` reads the page
-  before its conditions are known.
-
-### Settling
-
-A fixed quiet window is only a guess (too short misses a delayed update, too long
-wastes time on every action), so the interpreter watches the work the action
-starts instead.
-
-- Just before the action it starts tracking timeouts (up to 1s), `fetch`es and
-  XHRs, by patching `setTimeout`, `fetch` and `XMLHttpRequest` in the page.
-- Once none of those are pending, it waits for two frames (33ms) without DOM
-  mutations (watched with a MutationObserver). So a synchronous update settles in
-  ~33ms, and a timer or request is waited for however long it takes.
-- If that hasn't happened after 5s, the run fails with a timeout that says why
-  (still changing, or still waiting on timers/requests).
-- Not tracked: timeouts longer than 1s (e.g. a toast that hides after 5s isn't
-  part of the reaction), `setInterval`, `requestAnimationFrame` loops, CSS
-  transitions, WebSockets. Something that keeps rescheduling a short timeout
-  (polling) never settles.
-- Why not Cypress/Playwright-style retrying assertions: an assertion like
-  `none(p)` passes immediately on the old page, before the app has updated.
-  And assertions live inside `for` blocks, so a single one can't be retried on
-  its own.
+- **Everything from `run.ts` down runs in the browser, and is synchronous.** The app is in an
+  iframe on the same page, so acting on it and reading it are function calls.
+- **Mistakes are found at compile time:** every behaviour is built once with stand-in values,
+  entering every `for` body, every block of a `match` and everything after a `pick`. Only
+  whether a computed number is a `nat` is checked while a spec runs.
+- **CSS narrows, JS decides.** A pattern's tags, exact strings and which attributes are present
+  go into a CSS selector. Numbers, ranges, text and nesting are checked in JS.
 
 ## Open
 
+- `hover` and `drag`.
+- Failing a run when reading a text could give several answers.
 - Generated values that can be repeated from a seed, and simpler ones for a failure.
 - Other keys for `keypress` (letters, digits), and modifiers (ctrl, shift).
 - A "not" for conditions.

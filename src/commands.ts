@@ -1,0 +1,102 @@
+// What a spec compiles to: plain data, with nothing about how it's run.
+
+import fc from 'fast-check'
+import type { PNode } from './pattern.ts'
+
+export type Where = { file: string; line: number; code: string }
+
+// ---- conditions (data) ------------------------------------------------------
+
+/** A yes/no question about the page. Evaluated by the interpreter when it's reached. */
+export type Cond =
+  | { kind: 'some' | 'none'; node: PNode }
+  | { kind: 'fits'; node: PNode; read: PNode }
+  | { kind: 'count'; l: PNode | number; r: PNode | number } // l == r, a pattern being how many elements match it
+  | { kind: 'known'; ok: boolean } // a comparison of values, which doesn't depend on the page
+  | { kind: 'invalid'; message: string; where: Where } // a value had the wrong type: fails the run when it's reached
+
+// ---- commands (data) --------------------------------------------------------
+
+export type Command =
+  | { kind: 'assume'; cond: Cond; where: Where } // only at the start of a behaviour: the rest of its `where`
+  | { kind: 'assert'; cond: Cond; message: string; where: Where }
+  | { kind: 'press'; name: 'click' | 'right click' | 'hover'; node: PNode; where: Where }
+  | { kind: 'drag'; node: PNode; to: PNode; where: Where }
+  | { kind: 'type'; text: string; node: PNode; where: Where } // replaces what's in the field
+  | { kind: 'keypress'; key: Key; where: Where }
+  | { kind: 'forAll'; node: PNode; body: (b: Values) => Command[]; where: Where; label: string }
+  | { kind: 'pick'; node: PNode; guard: (b: Values) => Cond[]; body: (b: Values) => Command[]; where: Where; label: string }
+  | { kind: 'when'; cond: Cond; body: Command[] }
+  | { kind: 'call'; behaviour: Behaviour; c: Values; where: Where }
+
+/** Values by name, for parameters or the names in a `for` or `pick`. */
+export type Values = Record<string, unknown>
+
+/** The keys a spec can press, and what the browser calls them. */
+export const KEYS = {
+  space: ' ',
+  enter: 'Enter',
+  escape: 'Escape',
+  tab: 'Tab',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  up: 'ArrowUp',
+  down: 'ArrowDown',
+  left: 'ArrowLeft',
+  right: 'ArrowRight',
+} as const
+export type Key = keyof typeof KEYS
+export const isKey = (name: string): name is Key => Object.hasOwn(KEYS, name)
+
+// ---- behaviours -------------------------------------------------------------
+
+/** The values a run can get for a parameter that isn't read from the page. */
+export const GENERATORS = {
+  nat: fc.nat(),
+  bool: fc.boolean(),
+  // text as a page shows it, or it couldn't be found again: not empty, and no spaces to drop.
+  // longer than fast-check's default, which rarely finds an app that doesn't escape its HTML
+  string: fc
+    .string({ minLength: 1, size: 'medium' })
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s !== ''),
+}
+
+export type Generated = { name: string; type: keyof typeof GENERATORS }
+
+export const generate = (params: Generated[]): Values =>
+  Object.fromEntries(params.map(({ name, type }) => [name, fc.sample<unknown>(GENERATORS[type], 1)[0]]))
+
+export type Behaviour = {
+  kind: 'behaviour'
+  name: string
+  /** lists the candidates on the page: its variables are the behaviour's values */
+  node: PNode
+  /** every combination of its enum inputs (one empty combination if it has none) */
+  cases: Record<string, string>[]
+  /** its other inputs: each run gets a random value for them */
+  generated: Generated[]
+  /** `node` with its variables filled in */
+  apply(c: Values): PNode
+  build(c: Values): Command[]
+}
+
+/** A behaviour's name in the report, with the inputs it ran with: `chord(input: .mouse)`. */
+export function nameOf(b: Behaviour, c: Values): string {
+  const inputs = Object.keys(b.cases[0])
+  return inputs.length ? `${b.name}(${inputs.map((k) => `${k}: .${c[k]}`).join(', ')})` : b.name
+}
+
+// ---- invariants -------------------------------------------------------------
+
+/**
+ * Something that's always true of the page: on load and after every action.
+ * Unlike a behaviour, it's checked for every match of `node` that passes `guard`, not one picked at random.
+ */
+export type Invariant = {
+  kind: 'invariant'
+  name: string
+  node: PNode
+  /** `body` may only contain commands that read the page */
+  build(c: Values): { guard: Cond[]; body: Command[] }
+}

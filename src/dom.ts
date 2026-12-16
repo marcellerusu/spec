@@ -1,0 +1,72 @@
+// Reads the page: which elements match a pattern, and with which values.
+
+import type { Values } from './commands.ts'
+import type { Kind, PNode, Value } from './pattern.ts'
+
+const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
+
+/** The elements matching `node`. */
+export const elements = (doc: Document, node: PNode): Element[] =>
+  candidates(doc, node).filter((el) => match(el, node, {}).length)
+
+/** The distinct values `node`'s variables have on the page. */
+export function findAll(doc: Document, node: PNode): Values[] {
+  const found = candidates(doc, node).flatMap((el) => match(el, node, {}))
+  return [...new Map(found.map((values) => [JSON.stringify(values), values])).values()]
+}
+
+// CSS does the first pass, because it's fast: tags, exact strings, and which attributes are there
+const candidates = (root: ParentNode, node: PNode) => [...root.querySelectorAll(selector(node))]
+function selector({ tags, attrs }: PNode): string {
+  const tag = tags.map((tag) => `:is(${CSS.escape(tag)})`) // two different ones match nothing
+  const attr = attrs.map(([name, v]) => `[${CSS.escape(name)}${typeof v === 'string' ? `="${CSS.escape(v)}"` : ''}]`)
+  return [...tag, ...attr].join('') || '*'
+}
+
+/** Every way an element found by `selector(node)` matches `node`, as values added to `known`. */
+function match(el: Element, node: PNode, known: Values): Values[] {
+  const values = { ...known }
+  for (const [name, value] of node.attrs) if (!fits(el.getAttribute(name)!, value, values)) return []
+  for (const text of node.texts)
+    if (typeof text === 'string' ? !hasText(el, text) : !fits(squash(el.textContent!), text.$text, values, true)) return []
+  // a child can be any descendant, and each one that matches is another way
+  return node.children.reduce<Values[]>(
+    (ways, child) => ways.flatMap((way) => candidates(el, child).flatMap((inner) => match(inner, child, way))),
+    [values],
+  )
+}
+
+// whether `actual`, from the page, is what `value` says. A variable gets its value here
+function fits(actual: string, value: Value, values: Values, isText = false): boolean {
+  if (isText && !actual) return false // no text is nothing to read
+  if (typeof value === 'string') return (isText ? squash(value) : value) === actual
+  if (typeof value === 'number') return number(actual) === value
+  if ('$present' in value) return true
+  if ('$any' in value) return convert(actual, value.$any, value.cases) !== undefined
+  if ('$range' in value) {
+    const { lo, hi, inclusive } = value.$range
+    const n = number(actual)
+    return n !== undefined && n >= lo && (inclusive ? n <= hi : n < hi)
+  }
+  const v = convert(actual, value.kind, value.cases)
+  if (v === undefined) return false
+  const known = (values[value.$var] ??= v)
+  return (isText && typeof known === 'string' ? squash(known) : known) === v
+}
+
+const number = (s: string) => (/^-?\d+(\.\d+)?$/.test(s) ? Number(s) : undefined)
+
+// a string from the page as a value of the type, or undefined when it isn't one
+function convert(s: string, kind: Kind, cases?: string[]): unknown {
+  if (kind === 'string') return s
+  if (kind === 'bool') return { true: true, false: false }[s]
+  if (kind === 'enum') return cases!.includes(s) ? s : undefined
+  const n = number(s)
+  return n !== undefined && Number.isInteger(n) && n >= 0 ? n : undefined
+}
+
+// whether `text` is the whole text of `el`, or of an element or a piece of text inside it
+function hasText(el: Element, text: string): boolean {
+  return squash(el.textContent!) === text || [...el.childNodes].some((n) =>
+    n.nodeType === Node.ELEMENT_NODE ? hasText(n as Element, text) : n.nodeType === Node.TEXT_NODE && squash(n.textContent!) === text)
+}

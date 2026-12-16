@@ -3,7 +3,7 @@ name: spec
 description: Write and run `.spec` files, the language in this repo for describing a web app's behaviour and checking it against the real DOM. Use when writing or editing a `.spec` file, building an HTML app from one, or fixing an app that fails one.
 ---
 
-A `.spec` file describes what a web app does. The runner checks it against the rendered page with real clicks and keys. `SPEC.md` defines the language: read the section you need before using something the example below doesn't show.
+A `.spec` file describes what a web app does. The runner checks it against the rendered page, in a real browser. `SPEC.md` defines the language: read the section you need before using something the example below doesn't show.
 
 ## Write a spec
 
@@ -18,8 +18,8 @@ Only specify what matters: the app is free to choose the rest. There are no comm
 ## Build or fix an app
 
 1. Read the whole spec. Its patterns are the contract: tags, attributes, values and nesting.
-2. Write one self-contained HTML file. Insert user text with `textContent`: the runner types random punctuation.
-3. Run, fix, and repeat until the exit code is 0. Fix broken invariants first: they stop the runs of every behaviour they affect.
+2. Write one self-contained HTML file. **Update the DOM before each event handler returns**: the runner never waits, so timers, promises and most frameworks are too late. Insert user text with `textContent`: the runner types random punctuation.
+3. Run, fix, and repeat until the exit code is 0. Fix broken invariants first: they fail every behaviour they affect.
 
 **Never change the spec to make an app pass.** If the spec looks wrong, stop and ask.
 
@@ -35,8 +35,8 @@ Use `--runs 3` while iterating, and leave it out (20 runs) for the final check. 
 
 - Exit code 0: everything passed. 2: wrong usage or a compile error (`file:line`). 1: something failed or was never checked, or the runner crashed (e.g. no such app file).
 - `✗` failed: shows the spec line, and the values each behaviour had.
-- `?` nothing was checked, because every run was skipped or stopped. It counts as a failure.
-- `stopped`: an invariant broke during the run. The failure is listed under the invariant.
+- `?` nothing was checked, because every run was skipped. It counts as a failure.
+- `in some_invariant, after click`: an invariant broke, and that's the action that did it.
 - `skipped` under a `✓` is fine: it was checked when another behaviour called it.
 
 ## Example
@@ -84,7 +84,7 @@ behaviour check_new_item(text: string) {
 - Every parameter gets an argument, in order: `_` for any value, otherwise labelled, unless it's a variable with the parameter's name (`desc`).
 - A parameter that a `some(...)` in the `where` reads comes from the page. Any other is an input: every case of an enum, a random value for other types.
 - `{desc}` is the whole text of its element, so that text needs an element of its own.
-- `click`, `hover` and `type` need exactly one match. So do both sides of `drag p to q`.
+- `click` and `type` need exactly one match. `hover` and `drag` aren't supported yet.
 - For "all", use `none` of the opposite, or `for ... in all(...)`.
 
 ## Mistakes the compiler doesn't catch
