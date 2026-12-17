@@ -83,7 +83,7 @@ behaviour check_new_item(text: string) {
 
 - Every parameter gets an argument, in order: `_` for any value, otherwise labelled, unless it's a variable with the parameter's name (`desc`).
 - A parameter that a `some(...)` in the `where` reads comes from the page. Any other is an input: every case of an enum, a random value for other types.
-- `{desc}` is the whole text of its element, so that text needs an element of its own.
+- `{desc}` is the whole text of its element, so that text needs an element of its own. In a text field, it's what's in it now, which can be `""`.
 - `click`, `hover` and `type` need exactly one match. So do both sides of `drag p to q`.
 - For "all", use `none` of the opposite, or `for ... in all(...)`.
 

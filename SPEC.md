@@ -190,7 +190,7 @@ pattern item(desc: string, checked: bool) is
 doesn't have to be repeated in an attribute.
 
 - Spaces and line breaks count as they do for other text. An element without any text
-  never matches.
+  never matches, unless it's a [field](#text-in-a-field).
 - It's stricter than text written out, which can also be the text of something inside
   the element: with `desc` being `"Save"`, `<button>{desc}</button>` doesn't match
   `<button><b>Save</b> (3)</button>`. So an element is found again by what was read from it.
@@ -205,6 +205,25 @@ doesn't have to be repeated in an attribute.
   it be computed (`{n - 1}`).
 - If a variable and a pattern without parameters have the same name, `{name}` is an
   error.
+
+#### Text in a field
+
+The text of a text-like `<input>` or a `<textarea>` is **what's in it now**, so one pattern can
+describe a value both where it's shown and where it's edited:
+
+```
+pattern title(value: string) is <any data-field="title">{value}</any>
+```
+
+`title(value: "Buy milk")` matches `<b data-field="title">Buy milk</b>`, and an
+`<input data-field="title">` after `type "Buy milk"`.
+
+- **A field can be empty**, and then its text is `""`: `title(value: "")` matches an empty
+  field, but not an empty `<b>`.
+- It isn't part of the text of an element around the field: `<form>{value}</form>` doesn't
+  read what's in the form's fields.
+- A disabled or read-only field can be read too. Checkboxes, buttons and `<select>`s aren't fields.
+- Attributes are still only attributes: `value="old"` stays the same when the user types.
 
 ### What a match is
 
@@ -482,8 +501,7 @@ the element.
 - The field is a text-like `<input>` or a `<textarea>` that isn't disabled or read-only.
 - The text is a string literal, or a `string` or `nat` variable. Any other type is a
   compile error. `type "" p` clears the field.
-- Patterns see attributes and text, not what's in a field. Assert on what the app does
-  with the text.
+- What's in a field can be [read as its text](#text-in-a-field), so it can be asserted on.
 
 **`keypress .key`** sends `keydown` and `keyup` to the element that has the focus, or to
 the `<body>`.

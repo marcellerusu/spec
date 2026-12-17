@@ -5,6 +5,15 @@ import type { Kind, PNode, Value } from './pattern.ts'
 
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
 
+const TYPED = ['text', 'search', 'url', 'tel', 'email', 'password', 'number', 'date', 'month', 'week', 'time', 'datetime-local']
+
+// what's in a field that can be typed into, or undefined for any other element
+// (not `instanceof`: the app is in an iframe, which has its own classes)
+function typed(el: Element): string | undefined {
+  const { localName, type, value } = el as HTMLInputElement
+  return localName === 'textarea' || (localName === 'input' && TYPED.includes(type)) ? value : undefined
+}
+
 /** The elements matching `node`. */
 export const elements = (doc: Document, node: PNode): Element[] =>
   candidates(doc, node).filter((el) => match(el, node, {}).length)
@@ -28,7 +37,7 @@ function match(el: Element, node: PNode, known: Values): Values[] {
   const values = { ...known }
   for (const [name, value] of node.attrs) if (!fits(el.getAttribute(name)!, value, values)) return []
   for (const text of node.texts)
-    if (typeof text === 'string' ? !hasText(el, text) : !fits(squash(el.textContent!), text.$text, values, true)) return []
+    if (typeof text === 'string' ? !hasText(el, text) : !readsText(el, text.$text, values)) return []
   // a child can be any descendant, and each one that matches is another way
   return node.children.reduce<Values[]>(
     (ways, child) => ways.flatMap((way) => candidates(el, child).flatMap((inner) => match(inner, child, way))),
@@ -36,9 +45,14 @@ function match(el: Element, node: PNode, known: Values): Values[] {
   )
 }
 
+// whether the whole text of `el` is what `value` says. No text is nothing to read, except in a field, which can be empty
+function readsText(el: Element, value: Value, values: Values): boolean {
+  const text = squash(typed(el) ?? el.textContent!)
+  return (text !== '' || typed(el) !== undefined) && fits(text, value, values, true)
+}
+
 // whether `actual`, from the page, is what `value` says. A variable gets its value here
 function fits(actual: string, value: Value, values: Values, isText = false): boolean {
-  if (isText && !actual) return false // no text is nothing to read
   if (typeof value === 'string') return (isText ? squash(value) : value) === actual
   if (typeof value === 'number') return number(actual) === value
   if ('$present' in value) return true
@@ -67,6 +81,8 @@ function convert(s: string, kind: Kind, cases?: string[]): unknown {
 
 // whether `text` is the whole text of `el`, or of an element or a piece of text inside it
 function hasText(el: Element, text: string): boolean {
+  const value = typed(el)
+  if (value !== undefined) return squash(value) === text
   return squash(el.textContent!) === text || [...el.childNodes].some((n) =>
     n.nodeType === Node.ELEMENT_NODE ? hasText(n as Element, text) : n.nodeType === Node.TEXT_NODE && squash(n.textContent!) === text)
 }

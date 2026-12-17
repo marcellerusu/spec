@@ -120,6 +120,27 @@ describe('reading values', () => {
     assert.deepEqual(await reads(`<p>3</p><p> 04 </p><p>x</p><p>-1</p>`, 'n: nat', '<p>{n}</p>'), [{ n: 3 }, { n: 4 }])
   })
 
+  test(`a field's text is what's in it, which can be nothing`, async () => {
+    for (const more of ['', 'type="email"', 'type="nonsense"', 'readonly', 'disabled'])
+      assert.deepEqual(await reads(`<input value=" a  b " ${more}><input ${more}>`, 't: string', '<input>{t}</input>'), [{ t: '' }, { t: 'a b' }])
+    assert.deepEqual(await reads(`<textarea>a</textarea><textarea></textarea>`, 't: string', '<textarea>{t}</textarea>'), [{ t: '' }, { t: 'a' }])
+    assert.deepEqual(await reads(`<input type="number" value="3"><input value="x"><input>`, 'n: nat', '<input>{n}</input>'), [{ n: 3 }])
+    await holds(`<input value="Save"><p></p>`, { yes: ['some(<input>Save</input>)', 'some(<body>Save</body>)'], no: ['some(<input>Sav</input>)'] })
+    for (const other of ['<input type="checkbox">', '<input type="submit">', '<input type="hidden" value="a">'])
+      assert.deepEqual(await reads(other, 't: string', '<input>{t}</input>'), [])
+  })
+
+  test('one pattern matches a value where it is shown and where it is edited', async () =>
+    void await expect('pass', `<b data-f="t"></b><input data-f="t" oninput="b.textContent = this.value" value="old"><b id="b" data-f="t"></b>
+      <textarea data-f="t">old</textarea>`, `
+      pattern field(v: string) is <any data-f="t">{v}</any>
+      behaviour b(s: string) where s != "old" {
+        assert len(field(v: "old")) == 2 and none(field(v: s))
+        type s <input /> assert len(field(v: s)) == 2
+        type s <textarea /> assert len(field(v: s)) == 3 and none(field(v: "old"))
+        type "" <input /> assert len(field(v: "")) == 1 and some(<input value="old" />)
+      }`, 30))
+
   test('what is read finds its element again, whatever it contains', async () => {
     for (const v of ['in-progress', `&quot;]\\ '`, 'a&#10;b', 'a&#13;1', '&lt;i>', ' a  b '])
       await expect('pass', `<p data-v="${v}">${v}</p><p>other</p>`, `
