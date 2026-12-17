@@ -7,7 +7,7 @@ import * as app from './app.ts'
 import { elements, findAll } from './dom.ts'
 
 export type Result = { name: string; passed: number; skipped: number; failures: FailureReport[] }
-export type FailureReport = { message: string; where: Where; steps: Step[]; errors: string[] }
+export type FailureReport = { message: string; where: Where; steps: Step[]; errors: string[]; readsHover: boolean }
 /** Something the run was in the middle of: a behaviour, a `for`, a `pick` or an invariant. */
 type Step = { name: string; values: Values }
 
@@ -37,7 +37,7 @@ export function runSpec(src: string, file: string, html: string, runs: number): 
         run.start(b, inputs)
       } catch (e) {
         if (e instanceof Skip) results.get(name)!.skipped++
-        else if (e instanceof Failure) results.get(name)!.failures.push({ message: e.message, where: e.where, steps: run.steps, errors: run.app.errors })
+        else if (e instanceof Failure) results.get(name)!.failures.push({ message: e.message, where: e.where, steps: run.steps, errors: run.app.errors, readsHover: run.app.readsHover })
         else throw e // a bug in the runner
       } finally {
         run.app.close()
@@ -108,14 +108,19 @@ class Run {
         // before any action it's only a bad pick; after one, the spec led the page here
         throw this.acted ? new Failure(`the \`where\` of ${cmd.behaviour.name} doesn't hold`, cmd.where) : new Skip()
       case 'press':
-        if (cmd.name === 'hover') throw new Failure(`hover isn't supported yet`, cmd.where)
-        return this.act(cmd.name, cmd.where, () => (cmd.name === 'click' ? app.click : app.rightClick)(this.only(cmd.node, cmd.where)))
+        return this.act(cmd.name, cmd.where, () => {
+          const problem = app.hover(this.app, this.only(cmd.node, cmd.where))
+          if (problem || cmd.name === 'hover') return problem
+          // found again, because the app can redraw it when the mouse gets there
+          return (cmd.name === 'click' ? app.click : app.rightClick)(this.only(cmd.node, cmd.where))
+        })
       case 'type':
         return this.act('type', cmd.where, () => app.type(this.only(cmd.node, cmd.where), cmd.text))
       case 'keypress':
         return this.act(`keypress .${cmd.key}`, cmd.where, () => app.press(this.app.doc, cmd.key))
       case 'drag':
-        return this.act('drag', cmd.where, () => app.drag(this.only(cmd.node, cmd.where), this.only(cmd.to, cmd.where)))
+        return this.act('drag', cmd.where, () =>
+          app.hover(this.app, this.only(cmd.node, cmd.where)) ?? app.drag(this.app, this.only(cmd.node, cmd.where), this.only(cmd.to, cmd.where)))
     }
   }
 

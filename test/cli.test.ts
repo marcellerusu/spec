@@ -27,6 +27,11 @@ test('1: something failed, and the same failure is shown once', async () => {
   assert.match(out, /^✗ b: 0 passed, 0 skipped, 2 failed\n {4}assert failed\n {6}at .*a\.spec:1: behaviour b.*\n {6}in b with \{\}\n$/)
 })
 
+test('1: an app that looks for `:hover` gets a note', async () => {
+  const { out } = await cli(`behaviour b() { hover <p /> assert none(<p />) }`, `<p onmouseover="this.matches(':hover')">x</p>`)
+  assert.match(out, /note: the app's script looked for `:hover`/)
+})
+
 test('1: something was never checked', async () => {
   const { code, out } = await cli(`behaviour b() where some(<b />) {}`, '<p>')
   assert.equal(code, 1)

@@ -320,8 +320,63 @@ describe('actions', () => {
     })
   })
 
-  test('hover says it is not supported', async () =>
-    void await expect(/hover isn't supported yet/, '<b>', `behaviour b() { hover <b /> }`))
+  describe('the mouse', () => {
+    // logs the events of one kind on every element, as `type:target`, without the prefix
+    const LOG = (kind: string) => `<script>for (const el of document.querySelectorAll('[id]')) for (const type of ['over', 'out', 'enter', 'leave', 'move'])
+      el.addEventListener('${kind}' + type, (e) => { if (e.target === el) document.body.dataset.log = (document.body.dataset.log ?? '') + type + ':' + el.id + ' ' })</script>`
+    const page = `<div id="box"><b id="b">x</b><i id="i" draggable="true">y</i></div><p id="p" ondragover="event.preventDefault()">z</p>`
+    const ENTER_B = 'over:b enter:box enter:b move:b'
+    const logs = async (actions: string, log: string) => {
+      for (const kind of ['mouse', 'pointer']) await expect('pass', page + LOG(kind), `behaviour b() { ${actions} assert some(<body data-log="${log} " />) }`)
+    }
+
+    test('hover enters an element, and leaves the last one', async () => {
+      await logs('hover <b />', ENTER_B)
+      await logs('hover <b /> hover <b />', `${ENTER_B} move:b`)
+      await logs('hover <b /> hover <i />', `${ENTER_B} out:b leave:b over:i enter:i move:i`)
+      await logs('hover <b /> hover <p />', `${ENTER_B} out:b leave:b leave:box over:p enter:p move:p`)
+      await logs('hover <b /> hover <div />', `${ENTER_B} out:b leave:b over:box move:box`)
+    })
+
+    test('every mouse action moves it', async () => {
+      await logs('click <b />', ENTER_B)
+      await logs('right click <b />', ENTER_B)
+      await logs('hover <b /> click <p />', `${ENTER_B} out:b leave:b leave:box over:p enter:p move:p`)
+      await logs('drag <i /> to <p />', 'over:i enter:box enter:i move:i out:i leave:i leave:box over:p enter:p move:p')
+    })
+
+    test('says where it is and where it came from', async () =>
+      void await expect('pass', page + `<script>p.onpointerover = (e) => Object.assign(p.dataset, {
+          from: e.relatedTarget.id, type: e.pointerType, over: document.elementFromPoint(e.clientX, e.clientY) === p })</script>`,
+        `behaviour b() { hover <b /> hover <p /> assert some(<p data-from="b" data-type="mouse" data-over="true" />) }`))
+
+    test('hover needs one visible element, but it can be disabled', async () => {
+      await expect(/found 0/, '', `behaviour b() { hover <b /> }`)
+      await expect(/can't hover: it isn't visible/, '<b hidden>x</b>', `behaviour b() { hover <b /> }`)
+      await expect('pass', '<button disabled>x</button>', `behaviour b() { hover <button /> }`)
+    })
+
+    test('what hovering shows can be clicked', async () =>
+      void await expect('pass', `<div onmouseenter="b.hidden = false" onmouseleave="b.hidden = true"><i>menu</i><b id="b" hidden onclick="this.dataset.hit = ''">x</b></div>`,
+        `behaviour b() { hover <i /> click <b /> assert some(<b data-hit />) }`))
+
+    test('an element the app redraws or removes under the mouse', async () => {
+      await expect('pass', `<div id="box"></div><script>const draw = () => (box.innerHTML = '<b onclick="box.dataset.hit = 1">x</b>'); draw(); box.onmouseenter = draw</script>`,
+        `behaviour b() { click <b /> assert some(<div data-hit />) }`)
+      await expect('pass', `<b onclick="this.remove()">x</b><p onmouseover="this.dataset.over = ''">y</p>`, `behaviour b() { click <b /> hover <p /> assert some(<p data-over />) }`)
+    })
+
+    test('a failure says if the app looked for `:hover`', async () => {
+      const looks = async (key: string) => {
+        const r = await expect(/^assert failed$/, `<b data-x=":hover">x</b><style>b:hover { color: red }</style><script>onkeydown = () => { ${key} }</script>`,
+          `behaviour b() { hover <b data-x=":hover" /> keypress .space assert none(<b />) }`)
+        return r.failures[0].readsHover
+      }
+      for (const key of [`document.querySelector('b:hover')`, `document.querySelectorAll(':hover')`, `document.body.matches(':hover')`, `document.body.closest('p, :hover')`])
+        assert.equal(await looks(key), true, key)
+      assert.equal(await looks(`document.querySelector('b')`), false)
+    })
+  })
 
   test('errors in the app are reported with the failure', async () => {
     const r = await expect(/^assert failed$/, button(`throw new Error('oops')`), CLICK)

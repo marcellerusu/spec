@@ -425,7 +425,7 @@ doesn't come from the page, so the runner supplies it.
 |---|---|
 | `click p` | Click the one element matching `p`. |
 | `right click p` | The same, with the right mouse button. |
-| `hover p` | Move the mouse over the one element matching `p`. Not supported yet. |
+| `hover p` | Move the mouse over the one element matching `p`. |
 | `drag p to q` | Drag the one element matching `p` onto the one matching `q`. |
 | `type text p` | Replace what's in the one field matching `p` with `text`, a string literal or a variable. |
 | `keypress .key` | Press a key. |
@@ -440,14 +440,27 @@ doesn't come from the page, so the runner supplies it.
 Actions are events sent by a script, not a real mouse and keyboard. Only what's
 described here happens.
 
-- `click`, `right click`, `type` and both sides of `drag` need **exactly one** matching
+- `click`, `right click`, `hover`, `type` and both sides of `drag` need **exactly one** matching
   element, and it has to be visible, or the run fails.
 - The invariants are checked after each action.
 
+**`hover p`** moves the mouse to the middle of the element, straight from where it was.
+
+- It sends `out` and `leave` events to what the mouse was on, `over` and `enter` events to
+  what it's on now, then a `move`: first as pointer events (`pointerover`), then as mouse
+  events (`mouseover`). If it was already there, it only sends the `move`.
+- `click`, `right click` and `drag` move the mouse in the same way first, as part of the same
+  action. A `drag` leaves it on `q`. `type` and `keypress` don't move it.
+- It starts outside the page, and stays where it is until the next of those actions. If the app
+  changes what's under it, nothing is sent until then.
+- **It doesn't set `:hover`**: a script can't. An app has to follow the mouse with events, not
+  look for `:hover` in its script. If one does look, a failure says so. What only CSS
+  shows on `:hover` stays hidden, so it can't be clicked.
+
 **`click p`** focuses the element and clicks it. A disabled one fails the run. The browser
-does what it does for any click, e.g. a submit button submits its form. There are no
-`mousedown`, `mouseup` or pointer events, and it isn't noticed if something covers the
-element.
+does what it does for any click, e.g. a submit button submits its form. There's no
+`mousedown`, `mouseup`, `pointerdown` or `pointerup`, and it isn't noticed if something covers
+the element.
 
 **`right click p`** sends `contextmenu`.
 
@@ -459,7 +472,7 @@ element.
   gets a `dragleave`, and the run carries on: `assert` what dropping should do, or that it
   does nothing.
 - An app that prevents the `dragstart` fails the run.
-- There are no mouse or pointer events, so an app that follows those to drag can't be checked.
+- There are no mouse or pointer events during the drag, so an app that follows those to drag can't be checked.
 - `q` can be where `p` already is.
 - It's one action: the invariants are checked after the drop, not during the drag.
 - `to` isn't a reserved word: it can still be a name.
@@ -480,9 +493,6 @@ the `<body>`.
 - `.enter` in an `<input>` submits its form, unless the app prevents the `keydown`. No other
   key does anything by itself: `.tab` doesn't move the focus, and `.space` doesn't click a
   button.
-
-**`hover p`** is in the language, but the runner doesn't support it yet: a run that gets to
-one fails.
 
 ### `for ... in all`
 
@@ -601,8 +611,8 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 - Each behaviour gets its passed, skipped and failed counts. `passed` goes up each time the
   behaviour gets to its end, also when another one called it.
 - A failure shows the spec line, the values of each behaviour, `for`, `pick` and invariant it
-  was in (`in expand with {...}`), and any JS errors in the app. The same failure is shown
-  once.
+  was in (`in expand with {...}`), any JS errors in the app, and a note if its script looked
+  for `:hover`. The same failure is shown once.
 - `?` means nothing was checked: every run was skipped, and no other behaviour called it. It
   counts as a failure: otherwise an app with an empty page would pass.
 - Exit code 0: everything passed. 1: something failed, or was never checked. 2: wrong usage,
@@ -631,7 +641,7 @@ None of this is part of the language.
 
 ## Open
 
-- `hover`.
+- `:hover`, in CSS and in an app's script.
 - `drag` in apps that follow mouse or pointer events.
 - Failing a run when reading a text could give several answers.
 - Generated values that can be repeated from a seed, and simpler ones for a failure.

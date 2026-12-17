@@ -35,6 +35,7 @@ for (const r of results) {
     console.log(`    ${f.message}\n      at ${f.where.file}:${f.where.line}: ${f.where.code}`)
     for (const s of f.steps) console.log(`      in ${s.name} with ${JSON.stringify(s.values)}`)
     for (const e of f.errors) console.log(`      page error: ${e}`)
+    if (f.readsHover) console.log(`      note: the app's script looked for \`:hover\`, which the runner can't set. It has to use mouse or pointer events`)
   }
 }
 process.exit(results.every(ok) ? 0 : 1)

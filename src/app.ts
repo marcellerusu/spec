@@ -5,7 +5,15 @@
 
 import { KEYS, type Key } from './commands.ts'
 
-export type App = { doc: Document; errors: string[]; close(): void }
+export type App = {
+  doc: Document
+  errors: string[]
+  /** what the mouse is on: an element, then everything around it. Empty until it first moves */
+  over: Element[]
+  /** whether the app's script asked what matches `:hover`, which events from a script never set */
+  readsHover: boolean
+  close(): void
+}
 
 /** A fresh copy of the app. */
 export function open(html: string): App {
@@ -15,15 +23,58 @@ export function open(html: string): App {
   frame.style.cssText = 'width: 1280px; height: 720px'
   document.body.append(frame)
   const doc = frame.contentDocument!
-  const errors: string[] = []
+  const win = frame.contentWindow as Window & typeof globalThis
+  const app: App = { doc, errors: [], over: [], readsHover: false, close: () => frame.remove() }
   doc.open()
-  frame.contentWindow!.addEventListener('error', (e) => errors.push(e.message))
+  win.addEventListener('error', (e) => app.errors.push(e.message))
+  noticeHover(win, () => (app.readsHover = true))
   doc.write(html) // runs the app's scripts
   doc.close()
-  return { doc, errors, close: () => frame.remove() }
+  return app
+}
+
+// calls `found` when a selector with `:hover` in it is looked up. (`\:hover` is only a name with a colon.)
+function noticeHover(win: Window & typeof globalThis, found: () => void) {
+  for (const proto of [win.Document.prototype, win.DocumentFragment.prototype, win.Element.prototype] as any[])
+    for (const name of ['querySelector', 'querySelectorAll', 'matches', 'closest']) {
+      const original = proto[name]
+      if (!original) continue
+      proto[name] = function (...args: unknown[]) {
+        if (/(?<!\\):hover\b/.test(String(args[0]))) found()
+        return original.apply(this, args)
+      }
+    }
 }
 
 // Each action returns why it can't be done, if it can't.
+
+/** Moves the mouse to the middle of `el`, straight from where it was. */
+export function hover(app: App, el: HTMLElement): string | undefined {
+  if (!el.checkVisibility({ visibilityProperty: true })) return `it isn't visible`
+  const left = app.over.filter((e) => e.isConnected) // the app may have removed what the mouse was on
+  const over: Element[] = []
+  for (let e: Element | null = el; e; e = e.parentElement) over.push(e)
+  app.over = over
+
+  const { x, y, width, height } = el.getBoundingClientRect()
+  const at = { clientX: x + width / 2, clientY: y + height / 2 }
+  for (const kind of ['pointer', 'mouse']) {
+    const send = (type: string, to: Element, relatedTarget: Element | null = null) => {
+      const bubbles = type !== 'enter' && type !== 'leave'
+      const init = { ...at, relatedTarget, bubbles, cancelable: bubbles, composed: bubbles }
+      to.dispatchEvent(
+        kind === 'mouse' ? new MouseEvent(kind + type, init) : new PointerEvent(kind + type, { ...init, pointerId: 1, pointerType: 'mouse', isPrimary: true }),
+      )
+    }
+    if (left[0] !== el) {
+      if (left[0]) send('out', left[0], el)
+      for (const e of left) if (!over.includes(e)) send('leave', e, el)
+      send('over', el, left[0])
+      for (const e of [...over].reverse()) if (!left.includes(e)) send('enter', e, left[0])
+    }
+    send('move', el)
+  }
+}
 
 export function click(el: HTMLElement): string | undefined {
   if (!el.checkVisibility({ visibilityProperty: true })) return `it isn't visible`
@@ -38,7 +89,7 @@ export function rightClick(el: HTMLElement): string | undefined {
 }
 
 /** Drags with HTML drag and drop, from the middle of `from` to the middle of `to`. Whether it can be dropped there is up to the app. */
-export function drag(from: HTMLElement, to: HTMLElement): string | undefined {
+export function drag(app: App, from: HTMLElement, to: HTMLElement): string | undefined {
   if (!from.checkVisibility({ visibilityProperty: true })) return `it isn't visible`
   if (!to.checkVisibility({ visibilityProperty: true })) return `where it goes isn't visible`
   // a browser drags the closest draggable element around what's pressed
@@ -58,6 +109,7 @@ export function drag(from: HTMLElement, to: HTMLElement): string | undefined {
   if (send('dragover', to)) send('drop', to) // preventing a `dragover` is how an app says it takes the drop
   else send('dragleave', to, false)
   send('dragend', source, false)
+  hover(app, to) // the mouse is left where it dropped, if that's still there
 }
 
 /** Replaces what's in the field. */
