@@ -34,10 +34,11 @@ npx tsx src/cli.ts app.spec app.html --runs 3
 Use `--runs 3` while iterating, and leave it out (20 runs) for the final check. Values are picked at random, so a few passing runs can miss a bug.
 
 - Exit code 0: everything passed. 2: wrong usage or a compile error (`file:line`). 1: something failed or was never checked, or the runner crashed (e.g. no such app file).
-- `✗` failed: shows the spec line, and the values each behaviour had.
-- `?` nothing was checked, because every run was skipped. It counts as a failure.
+- Each invariant and behaviour gets one line: `✓` passed, `✗` failed, `?` never checked.
+- `failed` shows each different failure once: the spec line, and the values each behaviour had.
+- `never checked` lists what no run checked: a behaviour (or one enum case of it) whose runs were all skipped, or an invariant whose `where` never matched. It counts as a failure.
 - `in some_invariant, after click`: an invariant broke, and that's the action that did it.
-- `skipped` under a `✓` is fine: it was checked when another behaviour called it.
+- The last line is the total number of runs, without skipped ones.
 
 ## Example
 

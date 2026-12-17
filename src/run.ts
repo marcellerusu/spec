@@ -6,7 +6,19 @@ import { display, type PNode } from './pattern.ts'
 import * as app from './app.ts'
 import { elements, findAll } from './dom.ts'
 
-export type Result = { name: string; passed: number; skipped: number; failures: FailureReport[] }
+/** What happened to an invariant, or to a behaviour with one combination of its enum inputs. */
+export type Result = {
+  kind: 'behaviour' | 'invariant'
+  /** as declared */
+  decl: string
+  /** `decl`, with the enum inputs if it has any */
+  name: string
+  /** how many times it was checked and held. (a behaviour: how many times it got to its end) */
+  passed: number
+  /** only runs are skipped, so it's 0 for an invariant */
+  skipped: number
+  failures: FailureReport[]
+}
 export type FailureReport = { message: string; where: Where; steps: Step[]; errors: string[]; readsHover: boolean }
 /** Something the run was in the middle of: a behaviour, a `for`, a `pick`, a `within` or an invariant. */
 type Step = { name: string; values: Values }
@@ -20,16 +32,18 @@ class Failure extends Error {
 /** This run can't happen, e.g. there's nothing to pick. */
 class Skip extends Error {}
 
-/** Runs every behaviour `runs` times, for each combination of its enum inputs, each time in a fresh app. */
+/** Runs every behaviour `runs` times, for each combination of its enum inputs, each time in a fresh app. The invariants' results come first. */
 export function runSpec(src: string, file: string, html: string, runs: number): Result[] {
   const decls: (Behaviour | Invariant)[] = Object.values(compile(src, file))
   const invariants = decls.filter((d) => d.kind === 'invariant')
   const results = new Map<string, Result>()
-  // counts a behaviour each time it gets to its end, also when another one called it
+  // counts an invariant each time it holds, and a behaviour each time it gets to its end, also when another one called it
   const passed = (name: string) => results.get(name)!.passed++
 
   const variants = decls.filter((d) => d.kind === 'behaviour').flatMap((b) => b.cases.map((inputs) => ({ b, inputs, name: nameOf(b, inputs) })))
-  for (const { name } of variants) results.set(name, { name, passed: 0, skipped: 0, failures: [] })
+  const add = (kind: Result['kind'], decl: string, name: string) => results.set(name, { kind, decl, name, passed: 0, skipped: 0, failures: [] })
+  for (const { name } of invariants) add('invariant', name, name)
+  for (const { b, name } of variants) add('behaviour', b.name, name)
   for (const { b, inputs, name } of variants)
     for (let i = 0; i < runs; i++) {
       const run = new Run(app.open(html), invariants, passed)
@@ -37,8 +51,11 @@ export function runSpec(src: string, file: string, html: string, runs: number): 
         run.start(b, inputs)
       } catch (e) {
         if (e instanceof Skip) results.get(name)!.skipped++
-        else if (e instanceof Failure) results.get(name)!.failures.push({ message: e.message, where: e.where, steps: run.steps, errors: run.app.errors, readsHover: run.app.readsHover })
-        else throw e // a bug in the runner
+        else if (e instanceof Failure) {
+          const report = { message: e.message, where: e.where, steps: run.steps, errors: run.app.errors, readsHover: run.app.readsHover }
+          results.get(name)!.failures.push(report)
+          if (run.checking) results.get(run.checking)!.failures.push(report) // the invariant that broke
+        } else throw e // a bug in the runner
       } finally {
         run.app.close()
       }
@@ -52,6 +69,8 @@ class Run {
   steps: Step[] = []
   /** whether the page is no longer as it loaded */
   acted = false
+  /** the invariant it's checking. A failure leaves this as it was */
+  checking?: string
   /** the patterns of the `within`s it's in, outermost first */
   scope: PNode[] = []
 
@@ -143,11 +162,16 @@ class Run {
 
   checkInvariants(when: string) {
     this.onWholePage(() => {
-      for (const inv of this.invariants)
+      for (const inv of this.invariants) {
+        this.checking = inv.name
         for (const values of findAll(this.app.doc, inv.node)) {
           const { guard, body } = inv.build(values)
-          if (guard.every((cond) => this.holds(cond))) this.inside(`${inv.name}, ${when}`, values, () => this.all(body))
+          if (!guard.every((cond) => this.holds(cond))) continue
+          this.inside(`${inv.name}, ${when}`, values, () => this.all(body))
+          this.passed(inv.name)
         }
+      }
+      this.checking = undefined
     })
   }
 

@@ -654,13 +654,17 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 
 ### The report
 
-- Each behaviour gets its passed, skipped and failed counts. `passed` goes up each time the
-  behaviour gets to its end, also when another one called it.
-- A failure shows the spec line, the values of each behaviour, `for`, `pick`, `within` and invariant it
+- Each invariant and each behaviour gets one line: `✓` passed, `✗` failed, `?` never checked.
+  A behaviour with enum [inputs](#inputs) gets the worst of its cases.
+- `failed` shows the spec line, the values of each behaviour, `for`, `pick`, `within` and invariant it
   was in (`in expand with {...}`), any JS errors in the app, and a note if its script looked
-  for `:hover`. The same failure is shown once.
-- `?` means nothing was checked: every run was skipped, and no other behaviour called it. It
-  counts as a failure: otherwise an app with an empty page would pass.
+  for `:hover`. The same failure is shown once, however many behaviours ran into it.
+- An invariant that breaks fails the behaviour that was running too.
+- `never checked` lists every `?`, with the enum case: `chord(input: .spacebar)`. For a behaviour,
+  every run was skipped, and no other behaviour got to its end by calling it. For an
+  invariant, nothing on any page matched its `where`. It counts as a failure: otherwise an
+  app with an empty page would pass.
+- The last line is how many runs there were in total, without the skipped ones.
 - Exit code 0: everything passed. 1: something failed, or was never checked. 2: wrong usage,
   or a mistake in the spec.
 
