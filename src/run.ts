@@ -8,7 +8,7 @@ import { elements, findAll } from './dom.ts'
 
 export type Result = { name: string; passed: number; skipped: number; failures: FailureReport[] }
 export type FailureReport = { message: string; where: Where; steps: Step[]; errors: string[]; readsHover: boolean }
-/** Something the run was in the middle of: a behaviour, a `for`, a `pick` or an invariant. */
+/** Something the run was in the middle of: a behaviour, a `for`, a `pick`, a `within` or an invariant. */
 type Step = { name: string; values: Values }
 
 /** The app is wrong. */
@@ -52,6 +52,8 @@ class Run {
   steps: Step[] = []
   /** whether the page is no longer as it loaded */
   acted = false
+  /** the patterns of the `within`s it's in, outermost first */
+  scope: PNode[] = []
 
   constructor(readonly app: app.App, readonly invariants: Invariant[], readonly passed: (name: string) => void) {}
 
@@ -66,7 +68,7 @@ class Run {
   }
 
   behaviour(b: Behaviour, values: Values) {
-    this.inside(b.name, values, () => this.all(b.build(values)))
+    this.onWholePage(() => this.inside(b.name, values, () => this.all(b.build(values))))
     this.passed(nameOf(b, values))
   }
 
@@ -86,20 +88,28 @@ class Run {
   }
 
   command(cmd: Command) {
+    const root = () => this.root(cmd.where)
     switch (cmd.kind) {
       case 'assume': // `allows` checked it
         return
       case 'assert':
-        if (!this.holds(cmd.cond)) throw new Failure(cmd.message, cmd.where)
+        if (!this.holds(cmd.cond, root)) throw new Failure(cmd.message, cmd.where)
         return
       case 'when':
-        if (this.holds(cmd.cond)) this.all(cmd.body)
+        if (this.holds(cmd.cond, root)) this.all(cmd.body)
         return
+      case 'within':
+        return this.inside(cmd.label, {}, () => {
+          this.scope = [...this.scope, cmd.node]
+          root() // it has to be there, whatever the body does
+          this.all(cmd.body)
+          this.scope = this.scope.slice(0, -1)
+        })
       case 'forAll':
-        for (const values of findAll(this.app.doc, cmd.node)) this.inside(cmd.label, values, () => this.all(cmd.body(values)))
+        for (const values of findAll(root(), cmd.node)) this.inside(cmd.label, values, () => this.all(cmd.body(values)))
         return
       case 'pick': {
-        const values = shuffle(findAll(this.app.doc, cmd.node)).find((values) => cmd.guard(values).every(this.holds))
+        const values = shuffle(findAll(root(), cmd.node)).find((values) => cmd.guard(values).every((cond) => this.holds(cond, root)))
         if (!values) throw new Skip()
         return this.inside(cmd.label, values, () => this.all(cmd.body(values)))
       }
@@ -132,15 +142,30 @@ class Run {
   }
 
   checkInvariants(when: string) {
-    for (const inv of this.invariants)
-      for (const values of findAll(this.app.doc, inv.node)) {
-        const { guard, body } = inv.build(values)
-        if (guard.every(this.holds)) this.inside(`${inv.name}, ${when}`, values, () => this.all(body))
-      }
+    this.onWholePage(() => {
+      for (const inv of this.invariants)
+        for (const values of findAll(this.app.doc, inv.node)) {
+          const { guard, body } = inv.build(values)
+          if (guard.every((cond) => this.holds(cond))) this.inside(`${inv.name}, ${when}`, values, () => this.all(body))
+        }
+    })
   }
 
-  holds = (cond: Cond): boolean => {
-    const count = (p: PNode | number) => (typeof p === 'number' ? p : elements(this.app.doc, p).length)
+  /** Runs `f` outside every `within`: a behaviour or an invariant means the same wherever it's reached from. */
+  onWholePage(f: () => void) {
+    const scope = this.scope
+    this.scope = []
+    f()
+    this.scope = scope
+  }
+
+  /** Where to look: the page, or the element of the innermost `within`. Found again each time, because the app can redraw it. */
+  root(where: Where): ParentNode {
+    return this.scope.reduce<ParentNode>((root, node) => one(root, node, where, 'within: '), this.app.doc)
+  }
+
+  holds(cond: Cond, root: () => ParentNode = () => this.app.doc): boolean {
+    const count = (p: PNode | number) => (typeof p === 'number' ? p : elements(root(), p).length)
     switch (cond.kind) {
       case 'some':
         return count(cond.node) > 0
@@ -151,8 +176,8 @@ class Run {
       case 'known':
         return cond.ok
       case 'fits': {
-        const read = new Set(elements(this.app.doc, cond.read))
-        return elements(this.app.doc, cond.node).every((el) => read.has(el))
+        const read = new Set(elements(root(), cond.read))
+        return elements(root(), cond.node).every((el) => read.has(el))
       }
       case 'invalid':
         throw new Failure(cond.message, cond.where)
@@ -161,9 +186,7 @@ class Run {
 
   /** The one element an action is for. */
   only(node: PNode, where: Where): HTMLElement {
-    const found = elements(this.app.doc, node)
-    if (found.length !== 1) throw new Failure(`expected exactly 1 element matching ${display(node)}, found ${found.length}`, where)
-    return found[0] as HTMLElement
+    return one(this.root(where), node, where)
   }
 
   inside(name: string, values: Values, f: () => void) {
@@ -171,6 +194,12 @@ class Run {
     f()
     this.steps.pop()
   }
+}
+
+function one(root: ParentNode, node: PNode, where: Where, what = ''): HTMLElement {
+  const found = elements(root, node)
+  if (found.length !== 1) throw new Failure(`${what}expected exactly 1 element matching ${display(node)}, found ${found.length}`, where)
+  return found[0] as HTMLElement
 }
 
 function shuffle<T>(list: T[]): T[] {

@@ -246,6 +246,70 @@ behaviour c() {
   })
 })
 
+describe('within', () => {
+  const HIT = `<script>onclick = (e) => (e.target.dataset.hit = '')</script>`
+  const page = `<div id="a"><i>x</i><b>1</b></div><div id="b"><i>x</i><b>2</b><b>3</b></div><i>x</i>${HIT}`
+  const b = (body: string) => `behaviour b() { ${body} }`
+
+  test('acts on an element inside another, and not on the same one elsewhere', async () => {
+    await expect(/matching <i \/>, found 3/, page, b('click <i />'))
+    await expect('pass', page, b(`within <any id="b" /> { click <i /> assert some(<i data-hit />) }
+      assert some(<any id="b"><i data-hit /></any>) and len(<any data-hit />) == 1`))
+    await expect('pass', `<form><input></form><input>`, b(`within <form /> { type "x" <input /> assert some(<input>x</input>) } assert len(<input>x</input>) == 1`))
+    await expect('pass', `<p><b draggable="true">x</b><i ondragover="event.preventDefault()" ondrop="this.dataset.hit = ''">y</i></p><b>x</b><i>y</i>`,
+      b(`within <p /> { drag <b /> to <i /> assert some(<i data-hit />) }`))
+  })
+
+  test('conditions, for and pick only look inside, and not at the element itself', async () => {
+    await expect('pass', page, b(`within <any id="b" /> { assert len(<b />) == 2 and len(<b />) == len(<b />) and none(<b>1</b>) and none(<div />) } assert len(<b />) == 3`))
+    const cells = `<p>${cell(1, 0, 'open', 'false')}</p>${cell(2, 0, 'open', 'false')}<b data-state="open"></b>`
+    for (const read of ['for', 'pick'])
+      await expect('pass', cells, b(`within <p /> { ${read} cell(x, _, _, _) in all(<any data-state="open" />) where some(cell(x, _, _, _)) ${read === 'for' ? '{ assert x == 1 }' : 'assert x == 1'} }`), 20)
+  })
+
+  test('can be nested, and ends with its block', async () =>
+    void await expect('pass', `<ul><li id="a"><b>x</b></li><li id="b"><b>x</b></li></ul><li id="a"><b>x</b></li>`,
+      b(`within <ul /> { within <li id="a" /> { assert len(<b />) == 1 } assert len(<b />) == 2 } assert len(<b />) == 3`)))
+
+  test('uses the values of the behaviour', async () =>
+    void await expect('pass', `<p data-x="1"><b>1</b></p><p data-x="2"><b>2</b></p>`,
+      `behaviour b(x: nat) where some(<p data-x={x} />) { within <p data-x={x} /> { assert some(<b>{x}</b>) and len(<b />) == 1 } }`))
+
+  test('needs exactly one element', async () => {
+    await expect(/^within: expected exactly 1 element matching <p \/>, found 0$/, '', b(`within <p /> {}`))
+    await expect(/^within: expected exactly 1 element matching <p \/>, found 2$/, '<p></p><p></p>', b(`within <p /> {}`))
+  })
+
+  test('finds its element again for each statement', async () => {
+    const redraws = `<div id="box"></div><script>const draw = (n) => (box.innerHTML = '<p><b data-n="' + n + '" onclick="draw(' + (n + 1) + ')">x</b></p>'); draw(0)</script>`
+    await expect('pass', redraws, b(`within <p /> { click <b /> click <b /> assert some(<b data-n="2" />) }`))
+    // `none` would pass if an element that's gone had nothing in it
+    const r = await expect(/^within: .* found 0$/, `<p><b onclick="this.parentElement.remove()">x</b></p>`, `behaviour b() {
+      within <p /> {
+        click <b />
+        assert none(<b />)
+      }
+    }`)
+    assert.equal(r.failures[0].where.code, 'assert none(<b />)')
+    assert.deepEqual(r.failures[0].steps.map((s) => s.name), ['b', 'within <p />'])
+  })
+
+  test('called behaviours and invariants still see the whole page', async () => {
+    const counts = `behaviour all_three() where some(<any id="a" />) { assert len(<b />) == 3 }`
+    await expect('pass', page, `${counts} behaviour b() { within <any id="b" /> { all_three() click <i /> all_three() assert len(<b />) == 2 } }`)
+    const three = (n: number) => `behaviour b() { within <any id="b" /> { click <i /> assert len(<b />) == 2 } }
+      invariant i() where some(<any id="a" />) { assert len(<b />) == ${n} }`
+    await expect('pass', page, three(3))
+    await expect(/^assert failed$/, page, three(2))
+  })
+
+  test('works in an invariant', async () => {
+    const inv = `behaviour b() {} invariant i(id: string) where some(<div id={id} />) { within <div id={id} /> { assert len(<b />) == 1 } }`
+    await expect('pass', `<div id="a"><b></b></div><div id="b"><b></b></div>`, inv)
+    await expect(/^assert failed$/, page, inv)
+  })
+})
+
 describe('invariants', () => {
   const FINE = `invariant fine(x: nat) where some(<any data-x={x} />) { assert none(<any data-x={x} data-bad />) }`
   const steps = async (page: string) => {

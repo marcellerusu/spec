@@ -47,6 +47,7 @@ export type Stmt = Pos &
     | { k: 'assert'; conds: Cond[] }
     | { k: 'for'; read: Expr; all: Expr; where: Cond[]; body: Stmt[] } // for read in all(all)
     | { k: 'pick'; read: Expr; all: Expr; where: Cond[] }
+    | { k: 'within'; pattern: Expr; body: Stmt[] }
     | { k: 'call'; name: string; args: Arg[] }
     | { k: 'match'; name: string; arms: (Pos & { name: string; body: Stmt[] })[] }
   )
@@ -61,7 +62,7 @@ export type Decl = Pos &
 // Words with a meaning in the language, so nothing can be named after them. Enum cases,
 // tags and attributes can: they're the page's words, and can't be confused with these.
 const KEYWORDS = new Set(
-  ('enum pattern behaviour invariant is where and click right hover drag type keypress assert for pick match in all some none len ' +
+  ('enum pattern behaviour invariant is where and click right hover drag type keypress assert for pick match within in all some none len ' +
     'true false nat bool string _').split(' '),
 )
 
@@ -219,6 +220,7 @@ export function parse(src: string): Decl[] {
       return { k: 'for', ...from, body: block(), line }
     }
     if (maybe('pick')) return { k: 'pick', ...readFrom(), line }
+    if (maybe('within')) return { k: 'within', pattern: expr(), body: block(), line }
     if (maybe('match')) {
       const name = newName('the name of an enum value')
       const arms: (Stmt & { k: 'match' })['arms'] = []

@@ -14,13 +14,13 @@ function typed(el: Element): string | undefined {
   return localName === 'textarea' || (localName === 'input' && TYPED.includes(type)) ? value : undefined
 }
 
-/** The elements matching `node`. */
-export const elements = (doc: Document, node: PNode): Element[] =>
-  candidates(doc, node).filter((el) => match(el, node, {}).length)
+/** The elements inside `root` (the page, or an element) matching `node`. */
+export const elements = (root: ParentNode, node: PNode): Element[] =>
+  candidates(root, node).filter((el) => match(el, node, {}).length)
 
-/** The distinct values `node`'s variables have on the page. */
-export function findAll(doc: Document, node: PNode): Values[] {
-  const found = candidates(doc, node).flatMap((el) => match(el, node, {}))
+/** The distinct values `node`'s variables have inside `root`. */
+export function findAll(root: ParentNode, node: PNode): Values[] {
+  const found = candidates(root, node).flatMap((el) => match(el, node, {}))
   return [...new Map(found.map((values) => [JSON.stringify(values), values])).values()]
 }
 

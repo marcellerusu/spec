@@ -26,7 +26,8 @@ export type Command =
   | { kind: 'keypress'; key: Key; where: Where }
   | { kind: 'forAll'; node: PNode; body: (b: Values) => Command[]; where: Where; label: string }
   | { kind: 'pick'; node: PNode; guard: (b: Values) => Cond[]; body: (b: Values) => Command[]; where: Where; label: string }
-  | { kind: 'when'; cond: Cond; body: Command[] }
+  | { kind: 'when'; cond: Cond; body: Command[]; where: Where }
+  | { kind: 'within'; node: PNode; body: Command[]; where: Where; label: string } // `body` only looks inside the one element matching `node`
   | { kind: 'call'; behaviour: Behaviour; c: Values; where: Where }
 
 /** Values by name, for parameters or the names in a `for` or `pick`. */

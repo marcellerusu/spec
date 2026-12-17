@@ -82,7 +82,7 @@ describe('compile errors', () => {
     ))
 
   test('reserved words can\'t be used as names', () => {
-    for (const word of ['len', 'click', 'hover', 'drag', 'type', 'keypress', 'all', 'in', 'true', 'nat', '_']) {
+    for (const word of ['len', 'click', 'hover', 'drag', 'type', 'keypress', 'within', 'all', 'in', 'true', 'nat', '_']) {
       const reserved = new RegExp(`\`${word}\` is a reserved word`)
       fails(`pattern ${word} is <any />`, reserved)
       fails(`enum ${word} { a }`, reserved)
@@ -167,6 +167,16 @@ describe('compile errors', () => {
     fails(`behaviour b() { drag <b /> to 3 }`, /expected a pattern, got 3/)
   })
 
+  test('within needs a pattern and a block', () => {
+    assert.doesNotThrow(() => compile(`pattern form is <form /> behaviour b() { within form { click <b /> } within form & <any id="a" /> {} }`))
+    fails(`behaviour b() { within { click <b /> } }`, /expected a value, found "{"/)
+    fails(`behaviour b() { within <p /> click <b /> }`, /expected "{", found "click"/)
+    fails(`behaviour b() { within 3 {} }`, /expected a pattern, got 3/)
+    // mistakes inside are found, and names from a `pick` end with the block
+    fails(`behaviour b() { within <p /> { click cell(x: z, _, _, _) } }`, /unknown name `z`/)
+    fails(`behaviour b() { within <p /> { pick cell(x: i, _, _, _) in all(cell(_, _, _, _)) } click cell(x: i, _, _, _) }`, /unknown name `i`/)
+  })
+
   test('keypress needs a known key, and has no target', () => {
     assert.doesNotThrow(() => compile(`behaviour b() { keypress .space keypress .right }`))
     fails(`behaviour b() { keypress .spcae }`, /unknown key `\.spcae`: the keys are \.space, \.enter/)
@@ -184,8 +194,10 @@ describe('compile errors', () => {
     const loop = `for cell(x, _, _, _) in all(cell(_, _, _, _))`
     assert.doesNotThrow(() => compile(HEADER + inv(`match s { .init { ${loop} { assert some(cell(x, _, _, _)) } } .open {} .flagged {} }`)))
     // nested ones too
-    fails(inv(`${loop} { click cell(x, _, _, _) }`), /can only contain `assert`, `for` and `match`/)
-    fails(inv(`match s { .init {} .open { keypress .space } .flagged {} }`), /can only contain `assert`, `for` and `match`/)
+    fails(inv(`${loop} { click cell(x, _, _, _) }`), /can only contain `assert`, `for`, `match` and `within`/)
+    fails(inv(`match s { .init {} .open { keypress .space } .flagged {} }`), /can only contain `assert`, `for`, `match` and `within`/)
+    fails(inv(`within <p /> { click <b /> }`), /can only contain `assert`, `for`, `match` and `within`/)
+    assert.doesNotThrow(() => compile(HEADER + inv(`within <p /> { ${loop} { assert some(cell(x, _, _, _)) } }`)))
     fails(inv(`pick cell(x, _, _, _) in all(cell(_, _, _, _))`), /can't `pick` one match at random: use `for`/)
   })
 

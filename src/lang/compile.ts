@@ -69,6 +69,9 @@ class Compiler {
 
   where = (line: number): Where => ({ file: this.file, line, code: this.lines[line - 1]?.trim() ?? '' })
 
+  // what the report calls a block: the line it starts on
+  label = (where: Where) => where.code.replace(/\s*\{$/, '')
+
   run(): Module {
     for (const d of this.ast) {
       if (this.enums.has(d.name) || this.patterns.has(d.name) || this.decls.has(d.name))
@@ -353,10 +356,10 @@ class Compiler {
   // an invariant only looks at the page, and holds for all of it: `pick` would check one match at random
   onlyChecks(stmts: Stmt[]) {
     for (const st of stmts)
-      if (st.k === 'for') this.onlyChecks(st.body)
+      if (st.k === 'for' || st.k === 'within') this.onlyChecks(st.body)
       else if (st.k === 'match') for (const arm of st.arms) this.onlyChecks(arm.body)
       else if (st.k === 'pick') throw new SpecError(`an invariant can't \`pick\` one match at random: use \`for\` to check them all`, st.line)
-      else if (st.k !== 'assert') throw new SpecError(`an invariant can only contain \`assert\`, \`for\` and \`match\``, st.line)
+      else if (st.k !== 'assert') throw new SpecError(`an invariant can only contain \`assert\`, \`for\`, \`match\` and \`within\``, st.line)
   }
 
   // a number that isn't a `nat` fails the run, but only if what it's used in is reached
@@ -412,7 +415,7 @@ class Compiler {
 
   // `when`s nested inside each other, one per condition
   guarded(conds: CondAst[], vars: Map<string, Val>, body: Command[]): Command[] {
-    return conds.reduceRight<Command[]>((inner, c) => [{ kind: 'when', cond: this.cond(c, vars), body: inner }], body)
+    return conds.reduceRight<Command[]>((inner, c) => [{ kind: 'when', cond: this.cond(c, vars), body: inner, where: this.where(c.line) }], body)
   }
 
   block(stmts: Stmt[], s: Scope): Command[] {
@@ -457,6 +460,8 @@ class Compiler {
       }
       case 'match':
         return this.match(st, s)
+      case 'within':
+        return [{ kind: 'within', node: this.pattern(st.pattern, s), body: this.block(st.body, s), where, label: this.label(where) }]
       case 'for':
         return this.forIn(st as Stmt & { k: 'for' }, s, where)
       case 'pick':
@@ -520,7 +525,7 @@ class Compiler {
       for (const p of binders) vars.set(p.name, this.fromPage(p, b[p.name]))
       return vars
     }
-    return { node, fits, bind, standIns: this.standIns(binders), label: where.code.replace(/\s*\{$/, '') }
+    return { node, fits, bind, standIns: this.standIns(binders), label: this.label(where) }
   }
 
   forIn(st: Stmt & { k: 'for' }, s: Scope, where: Where): Command[] {

@@ -33,9 +33,7 @@ pattern ticket_form(
   assignee: string,
   status: Status
 ) is
-  <dialog open>
-    <form>{ticket(title, description, assignee, status)}</form>
-  </dialog>
+  <form>{ticket(title, description, assignee, status)}</form>
 
 pattern input(name: Field) is
   <any role="textbox" data-field={name} />
@@ -83,18 +81,22 @@ invariant only_active_assignees_are_shown(assignee: string)
 
 behaviour open_form() {
   click <button>Create ticket</button>
-  assert some(
-    ticket_form(title: "", description: "", assignee: "", status: .todo)
-  )
+  within <dialog open /> {
+    assert some(
+      ticket_form(title: "", description: "", assignee: "", status: .todo)
+    )
+  }
 }
 
 behaviour create(title: string, description: string, assignee: string) {
   open_form()
-  type title input(name: .title)
-  type description input(name: .description)
-  type assignee assignee_input()
-  assert some(ticket_form(title, description, assignee, status: .todo))
-  click <button type="submit">Create</button>
+  within <dialog open /> {
+    type title input(name: .title)
+    type description input(name: .description)
+    type assignee assignee_input()
+    assert some(ticket_form(title, description, assignee, status: .todo))
+    click <button type="submit">Create</button>
+  }
   assert none(<dialog open />)
   assert some(
     card_in(column: .todo, title, description, assignee, status: .todo)
@@ -137,9 +139,11 @@ behaviour pick_assignee(assignee: string)
   click assignee_input()
   assert len(option(_)) == len(filter(_, _))
   click option(assignee)
-  assert some(
-    ticket_form(title: "", description: "", assignee, status: .todo)
-  )
+  within <dialog open /> {
+    assert some(
+      ticket_form(title: "", description: "", assignee, status: .todo)
+    )
+  }
 }
 
 behaviour pick_one_of_two(

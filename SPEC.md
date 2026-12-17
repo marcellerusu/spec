@@ -229,6 +229,7 @@ pattern title(value: string) is <any data-field="title">{value}</any>
 
 - **The root is the subject.** A match is the outermost element of the pattern.
   `some`, `none`, `len`, `all`, `click`, `hover` and `drag` all refer to that element.
+  To refer to an element inside another one, use [`within`](#within).
 - **Bounds come for free.** A coordinate that isn't on the board simply never
   matches, so `none(...)` is naturally safe at the edges.
 
@@ -452,6 +453,7 @@ doesn't come from the page, so the runner supplies it.
 | `for d in all(p) where cond { ... }` | Run the block for each set of values `d` reads from the elements matching `p`. The `where` is optional. |
 | `pick d in all(p) where cond` | Take one of those sets at random and use its values in the rest of the block. The `where` is optional. |
 | `match name { .case { ... } }` | Run the block for the case `name` is. |
+| `within p { ... }` | Run the block, looking only inside the one element matching `p`. |
 | `name(args)` | Call another behaviour. |
 
 ### Actions
@@ -564,6 +566,32 @@ match input {
 - If a behaviour starts with a `match` whose block starts with a call, that call's
   `where` is part of the behaviour's own for that case, as if the `match` weren't there.
 
+### `within`
+
+```
+within <dialog open /> {
+  type title <input name="title" />
+  click <button>Create</button>
+}
+```
+
+`click <dialog open><button>Create</button></dialog>` clicks the dialog, because the root of
+a pattern is what it matches. `within` is how to click the button in it.
+
+- Every pattern in the block only matches elements **inside** the one matching `p`, at any
+  depth: in actions, conditions and `all(...)`. The element itself isn't inside.
+- `p` needs **exactly one** match, or the run fails.
+- **`p` is matched again for each statement**, so the app can redraw the element. It has to keep
+  matching until the end of the block: `within item(desc, checked: false)` stops matching once
+  the item is checked. If it doesn't match, the run fails, so `none(...)` never passes just
+  because the element is gone.
+- What's about the element itself goes after the block: `assert none(<dialog open />)` in the
+  block above would look for a dialog in the dialog.
+- Both sides of a `drag` are inside, so it can't go from one `within` to another.
+- **A behaviour called in the block sees the whole page**, and so do the invariants checked after an
+  action: they mean the same everywhere.
+- A `within` in a `within` looks inside the outer one. Names from a `pick` end with the block.
+
 ## Invariants
 
 ```
@@ -578,7 +606,7 @@ invariant cells_are_unique(x: nat, y: nat)
   It's checked on page load and after every action, whichever behaviour is running.
 - It's written like a behaviour, but **`where` means every match**, not one
   picked at random.
-- The body can only contain `assert`, `for` and `match`, nested in any way: it looks
+- The body can only contain `assert`, `for`, `match` and `within`, nested in any way: it looks
   at the page and never acts on it. There's no `pick`, which would check one match at
   random: use a `for` to check them all. An invariant can't be called.
 - It only sees the page as it is now, so it can't compare before and after.
@@ -608,7 +636,7 @@ invariant cells_are_unique(x: nat, y: nat)
 ### Reserved words
 
 These can't be used as names: `enum`, `pattern`, `behaviour`, `invariant`, `is`,
-`where`, `and`, `click`, `right`, `hover`, `drag`, `type`, `keypress`, `assert`, `for`, `pick`, `match`, `in`, `all`, `some`,
+`where`, `and`, `click`, `right`, `hover`, `drag`, `type`, `keypress`, `assert`, `for`, `pick`, `match`, `within`, `in`, `all`, `some`,
 `none`, `len`, `true`, `false`, `nat`, `bool`, `string`, `_`. Enum cases, tags and
 attributes can be any of these (`Side.right`), because they're the page's words.
 
@@ -628,7 +656,7 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 
 - Each behaviour gets its passed, skipped and failed counts. `passed` goes up each time the
   behaviour gets to its end, also when another one called it.
-- A failure shows the spec line, the values of each behaviour, `for`, `pick` and invariant it
+- A failure shows the spec line, the values of each behaviour, `for`, `pick`, `within` and invariant it
   was in (`in expand with {...}`), any JS errors in the app, and a note if its script looked
   for `:hover`. The same failure is shown once.
 - `?` means nothing was checked: every run was skipped, and no other behaviour called it. It
