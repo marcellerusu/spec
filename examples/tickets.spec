@@ -40,6 +40,15 @@ pattern ticket_form(
 pattern input(name: Field) is
   <any role="textbox" data-field={name} />
 
+pattern assignee_input is
+  <any role="combobox" data-field="assignee" />
+
+pattern option(assignee: string) is
+  <any role="option">{assignee}</any>
+
+pattern filter(assignee: string, active: bool) is
+  <button aria-pressed={active}>{assignee}</button>
+
 pattern column(status: Status) is
   <any role="list" data-status={status} />
 
@@ -59,6 +68,19 @@ invariant status_matches_column(column: Status, status: Status)
   assert status == column
 }
 
+invariant one_filter_per_assignee(assignee: string)
+  where some(card(_, _, assignee, _))
+{
+  assert len(filter(assignee, _)) == 1
+}
+
+invariant only_active_assignees_are_shown(assignee: string)
+  where some(card(_, _, assignee, _))
+    and some(filter(_, active: true))
+{
+  assert some(filter(assignee, active: true))
+}
+
 behaviour open_form() {
   click <button>Create ticket</button>
   assert some(
@@ -70,7 +92,7 @@ behaviour create(title: string, description: string, assignee: string) {
   open_form()
   type title input(name: .title)
   type description input(name: .description)
-  type assignee input(name: .assignee)
+  type assignee assignee_input()
   assert some(ticket_form(title, description, assignee, status: .todo))
   click <button type="submit">Create</button>
   assert none(<dialog open />)
@@ -106,4 +128,74 @@ behaviour move_one_of_two(
   assert some(
     card_in(column: .todo, title: other, description, assignee, status: .todo)
   )
+}
+
+behaviour pick_assignee(assignee: string)
+  where some(filter(assignee, _))
+{
+  open_form()
+  click assignee_input()
+  assert len(option(_)) == len(filter(_, _))
+  click option(assignee)
+  assert some(
+    ticket_form(title: "", description: "", assignee, status: .todo)
+  )
+}
+
+behaviour pick_one_of_two(
+  title: string,
+  description: string,
+  assignee: string,
+  other: string
+) where assignee != other {
+  create(title, description, assignee)
+  create(title, description, assignee)
+  create(title, description, assignee: other)
+  pick_assignee(assignee)
+}
+
+behaviour filter_by(assignee: string)
+  where some(filter(assignee, active: false))
+{
+  click filter(assignee, _)
+  assert some(filter(assignee, active: true))
+}
+
+behaviour unfilter_by(assignee: string)
+  where some(filter(assignee, active: true))
+{
+  click filter(assignee, _)
+  assert some(filter(assignee, active: false))
+}
+
+behaviour filter_by_two(
+  title: string,
+  description: string,
+  assignee: string,
+  other: string
+) where assignee != other {
+  create(title, description, assignee)
+  create(title, description, assignee: other)
+  filter_by(assignee)
+  assert some(card(title, description, assignee, _))
+  filter_by(assignee: other)
+  assert some(card(title, description, assignee, _))
+  assert some(card(title, description, assignee: other, _))
+  unfilter_by(assignee)
+  assert some(card(title, description, assignee: other, _))
+  unfilter_by(assignee: other)
+  assert some(card(title, description, assignee, _))
+  assert some(card(title, description, assignee: other, _))
+}
+
+behaviour create_while_filtered(
+  title: string,
+  description: string,
+  assignee: string,
+  other: string
+) where assignee != other {
+  create(title, description, assignee)
+  filter_by(assignee)
+  create(title, description, assignee: other)
+  assert some(filter(assignee, active: true))
 }
