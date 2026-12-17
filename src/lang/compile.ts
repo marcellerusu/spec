@@ -103,14 +103,18 @@ class Compiler {
 
   kind(p: Param): { kind: Kind; cases?: string[] } {
     if (p.type === 'nat' || p.type === 'bool' || p.type === 'string') return { kind: p.type }
+    if (p.type === 'rawstring') return { kind: 'string' } // only generated differently
     const e = this.enums.get(p.type)
     if (e) return { kind: 'enum', cases: e.cases }
-    throw new SpecError(`unknown type \`${p.type}\` (expected nat, bool, string or an enum)`, p.line)
+    throw new SpecError(`unknown type \`${p.type}\` (expected nat, bool, string, rawstring or an enum)`, p.line)
   }
 
   standIns(params: Param[]): Record<string, unknown> {
     return Object.fromEntries(
-      params.map((p) => [p.name, p.type === 'nat' ? 0 : p.type === 'bool' ? false : p.type === 'string' ? '' : this.enums.get(p.type)!.cases[0]]),
+      params.map((p) => {
+        const { kind, cases } = this.kind(p)
+        return [p.name, kind === 'nat' ? 0 : kind === 'bool' ? false : kind === 'string' ? '' : cases![0]]
+      }),
     )
   }
 
@@ -142,7 +146,7 @@ class Compiler {
       if (!this.dry && (!Number.isInteger(v) || v < 0)) throw new NotNat(bad().message, line)
     } else if (p.type === 'bool') {
       if (typeof v !== 'boolean') throw bad()
-    } else if (p.type === 'string') {
+    } else if (this.kind(p).kind === 'string') {
       if (typeof v !== 'string') throw bad()
     } else if (!(v instanceof EnumVal) || v.type !== p.type) throw bad()
   }

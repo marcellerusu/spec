@@ -61,6 +61,16 @@ describe('compile errors', () => {
     fails(`pattern string is <any />`, /`string` is a reserved word/)
   })
 
+  test('a rawstring is a string that is generated differently', () => {
+    const P = `pattern item(id: string) is <any data-id={id} /> pattern raw(id: rawstring) is <any data-id={id} />`
+    assert.doesNotThrow(() => compile(`${P}
+      behaviour a(id: rawstring) { click item(id) b(id) }
+      behaviour b(id: string) where id != "x" { type id raw(id) }
+      behaviour c(id: rawstring) where some(item(id)) { a(id) for raw(id: other) in all(item(_)) where other == id { b(id: other) } }`))
+    fails(`${P} behaviour b() { click raw(id: 1) }`, /`id` is a rawstring, got 1/)
+    fails(`${P} behaviour b(x: nat) where some(<any data-x={x} />) { click raw(id: x) }`, /`id` is a rawstring/)
+  })
+
   test('a variable as text', () => {
     const b = (literal: string) => `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) { click ${literal} }`
     assert.doesNotThrow(() => compile(HEADER + b(`<p>{x}<b>{y}</b></p>`)))
@@ -82,7 +92,7 @@ describe('compile errors', () => {
     ))
 
   test('reserved words can\'t be used as names', () => {
-    for (const word of ['len', 'click', 'hover', 'drag', 'type', 'keypress', 'within', 'all', 'in', 'true', 'nat', '_']) {
+    for (const word of ['len', 'click', 'hover', 'drag', 'type', 'keypress', 'within', 'all', 'in', 'true', 'nat', 'rawstring', '_']) {
       const reserved = new RegExp(`\`${word}\` is a reserved word`)
       fails(`pattern ${word} is <any />`, reserved)
       fails(`enum ${word} { a }`, reserved)
@@ -257,9 +267,9 @@ describe('inputs and match', () => {
 
   test('any other type no some(...) reads is generated', () => {
     const m = compile(HEADER + IN + `
-      behaviour mix(x: nat, y: nat, on: bool, input: Input, text: string, n: nat) ${W} and none(cell(x: n, y, _, _)) {}
+      behaviour mix(x: nat, y: nat, on: bool, input: Input, text: string, raw: rawstring, n: nat) ${W} and none(cell(x: n, y, _, _)) {}
       behaviour read(x: nat, y: nat) ${W} {}`)
-    assert.deepEqual(m.mix.generated, [{ name: 'on', type: 'bool' }, { name: 'text', type: 'string' }, { name: 'n', type: 'nat' }])
+    assert.deepEqual(m.mix.generated, [{ name: 'on', type: 'bool' }, { name: 'text', type: 'string' }, { name: 'raw', type: 'rawstring' }, { name: 'n', type: 'nat' }])
     assert.deepEqual(m.mix.cases, [{ input: 'mouse' }, { input: 'key' }])
     assert.deepEqual(m.read.generated, [])
   })

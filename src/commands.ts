@@ -55,9 +55,11 @@ export const isKey = (name: string): name is Key => Object.hasOwn(KEYS, name)
 export const GENERATORS = {
   nat: fc.nat(),
   bool: fc.boolean(),
-  // text as a page shows it, or it couldn't be found again: not empty, and no spaces to drop.
-  // longer than fast-check's default, which rarely finds an app that doesn't escape its HTML
-  string: fc
+  // both are text as a page shows it, or it couldn't be found again: not empty, and no spaces to drop.
+  // words, so a failure is easy to read
+  string: fc.lorem(),
+  // any characters. longer than fast-check's default, which rarely finds an app that doesn't escape its HTML
+  rawstring: fc
     .string({ minLength: 1, size: 'medium' })
     .map((s) => s.replace(/\s+/g, ' ').trim())
     .filter((s) => s !== ''),
@@ -65,8 +67,9 @@ export const GENERATORS = {
 
 export type Generated = { name: string; type: keyof typeof GENERATORS }
 
-export const generate = (params: Generated[]): Values =>
-  Object.fromEntries(params.map(({ name, type }) => [name, fc.sample<unknown>(GENERATORS[type], 1)[0]]))
+/** Random values for `params`. With `words`, a `rawstring` gets what a `string` does. */
+export const generate = (params: Generated[], words = false): Values =>
+  Object.fromEntries(params.map(({ name, type }) => [name, fc.sample<unknown>(GENERATORS[words && type === 'rawstring' ? 'string' : type], 1)[0]]))
 
 export type Behaviour = {
   kind: 'behaviour'

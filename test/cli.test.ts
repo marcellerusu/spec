@@ -37,6 +37,11 @@ test('1: a failure in a called behaviour is shown once, without its callers', as
   assert.match(out, /^behaviours\n {2}✗ caller\n {2}✗ called\n\nfailed\n {2}assert failed\n {4}at .*\n {4}in called with \{\}\n\n4 runs\n$/)
 })
 
+test('1: a failure with any text shows words, also for a rawstring', async () => {
+  const { out } = await cli(`behaviour b(s: rawstring) { type s <input /> assert none(<input />) }`, '<input>')
+  assert.match(out, /in b with \{"s":"[a-z]+( [a-z]+)*"\}/)
+})
+
 test('1: something was never checked', async () => {
   const { code, out } = await cli(`behaviour b() where some(<b />) {} invariant i() where some(<i />) { assert none(<p />) }`, '<p>')
   assert.deepEqual([code, out], [1, 'invariants\n  ? i\n\nbehaviours\n  ? b\n\nnever checked\n  ? i\n  ? b\n\n0 runs\n'])

@@ -18,7 +18,7 @@ Only specify what matters: the app is free to choose the rest. There are no comm
 ## Build or fix an app
 
 1. Read the whole spec. Its patterns are the contract: tags, attributes, values and nesting.
-2. Write one self-contained HTML file. **Update the DOM before each event handler returns**: the runner never waits, so timers, promises and most frameworks are too late. Insert user text with `textContent`: the runner types random punctuation. For `drag`, use HTML drag and drop (`draggable`, `dragover`, `drop`), not mouse or pointer events. For `hover`, follow the mouse with events (`mouseover`, `mouseleave`): the runner can't set `:hover`, so don't look for it in a script or use it to show something the spec clicks.
+2. Write one self-contained HTML file. **Update the DOM before each event handler returns**: the runner never waits, so timers, promises and most frameworks are too late. Insert user text with `textContent`, so it's never read as HTML. For `drag`, use HTML drag and drop (`draggable`, `dragover`, `drop`), not mouse or pointer events. For `hover`, follow the mouse with events (`mouseover`, `mouseleave`): the runner can't set `:hover`, so don't look for it in a script or use it to show something the spec clicks.
 3. Run, fix, and repeat until the exit code is 0. Fix broken invariants first: they fail every behaviour they affect.
 
 **Never change the spec to make an app pass.** If the spec looks wrong, stop and ask.

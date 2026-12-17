@@ -134,7 +134,7 @@ describe('reading values', () => {
     void await expect('pass', `<b data-f="t"></b><input data-f="t" oninput="b.textContent = this.value" value="old"><b id="b" data-f="t"></b>
       <textarea data-f="t">old</textarea>`, `
       pattern field(v: string) is <any data-f="t">{v}</any>
-      behaviour b(s: string) where s != "old" {
+      behaviour b(s: rawstring) where s != "old" {
         assert len(field(v: "old")) == 2 and none(field(v: s))
         type s <input /> assert len(field(v: s)) == 2
         type s <textarea /> assert len(field(v: s)) == 3 and none(field(v: "old"))
@@ -222,6 +222,25 @@ describe('behaviours', () => {
     const { x, i, s, n, on } = results[1].failures[0].steps[0].values
     assert.deepEqual([x, i, typeof s, typeof n, typeof on], [7, 'b', 'string', 'number', 'boolean'])
     assert.ok(new Set(results[1].failures.map((f) => f.steps[0].values.s)).size > 10)
+  })
+
+  test('a generated string is words, and a rawstring is any characters', async () => {
+    const [{ failures }] = await run('', `behaviour t(s: string, raw: rawstring) { assert 1 == 2 }`, 50)
+    const values = failures.map((f) => f.steps[0].values as { s: string; raw: string })
+    for (const { s, raw } of values) {
+      assert.match(s, /^[a-z]+( [a-z]+)*$/)
+      assert.match(raw, /^[!-~]+( [!-~]+)*$/)
+    }
+    assert.ok(values.some(({ raw }) => /[<&]/.test(raw)))
+  })
+
+  test('only a rawstring finds an app that does not escape its HTML', async () => {
+    const page = `<input oninput="p.innerHTML = this.value"><p id="p"></p>`
+    const b = (type: string) => `behaviour b(s: ${type}) { type s <input /> assert some(<p>{s}</p>) }`
+    await expect('pass', page, b('string'), 50)
+    const [{ failures }] = await run(page, b('rawstring'), 500)
+    assert.ok(failures.length > 0)
+    assert.ok(failures.every((f) => /[<&]/.test(String(f.steps[0].values.s))))
   })
 
   test('match runs the block for the case', async () =>
@@ -353,7 +372,7 @@ describe('actions', () => {
 
   test('type replaces what is there, with any string or nat', async () =>
     void await expect('pass', `<input value="old" oninput="p.textContent = p.dataset.v = this.value"><p id="p"></p>`, `
-      behaviour b(s: string, n: nat) {
+      behaviour b(s: rawstring, n: nat) {
         type s <input /> assert some(<p data-v={s}>{s}</p>)
         type n <input /> assert some(<p data-v={n}>{n}</p>)
         type "" <input /> assert some(<p data-v="" />)

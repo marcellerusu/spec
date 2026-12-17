@@ -63,7 +63,7 @@ export type Decl = Pos &
 // tags and attributes can: they're the page's words, and can't be confused with these.
 const KEYWORDS = new Set(
   ('enum pattern behaviour invariant is where and click right hover drag type keypress assert for pick match within in all some none len ' +
-    'true false nat bool string _').split(' '),
+    'true false nat bool string rawstring _').split(' '),
 )
 
 export function parse(src: string): Decl[] {

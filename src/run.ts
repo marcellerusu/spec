@@ -48,7 +48,8 @@ export function runSpec(src: string, file: string, html: string, runs: number): 
     for (let i = 0; i < runs; i++) {
       const run = new Run(app.open(html), invariants, passed)
       try {
-        run.start(b, inputs)
+        // words first: the report shows the first failure, so it only has odd characters if they matter
+        run.start(b, inputs, i === 0)
       } catch (e) {
         if (e instanceof Skip) results.get(name)!.skipped++
         else if (e instanceof Failure) {
@@ -77,10 +78,10 @@ class Run {
   constructor(readonly app: app.App, readonly invariants: Invariant[], readonly passed: (name: string) => void) {}
 
   /** Runs `b` with values from the page, picked at random from those its `where` allows. */
-  start(b: Behaviour, inputs: Values) {
+  start(b: Behaviour, inputs: Values, words: boolean) {
     this.checkInvariants('on page load')
     const values = shuffle(findAll(this.app.doc, b.node))
-      .map((found) => ({ ...found, ...inputs, ...generate(b.generated) }))
+      .map((found) => ({ ...found, ...inputs, ...generate(b.generated, words) }))
       .find((values) => this.allows(b, values))
     if (!values) throw new Skip()
     this.behaviour(b, values)

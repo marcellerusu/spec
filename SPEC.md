@@ -110,6 +110,8 @@ value that doesn't convert doesn't match.
   - Read from text, spaces around it are dropped and several in a row count as one.
   - It can be [typed](#type).
   - If the possible values are known, prefer an enum: its cases are checked.
+  - `rawstring` is a `string` whose generated [inputs](#inputs) are random printable ASCII
+    instead of words, except in the first run. It can find an app that doesn't escape its HTML.
 - `enum`: see below.
 
 ### Enums
@@ -410,9 +412,9 @@ doesn't come from the page, so the runner supplies it.
   }
   ```
 
-  - A `string` is printable ASCII, up to about 100 characters. It's never empty, with
-    no spaces around it and never several in a row, so it can be found again as
-    [text](#variables-as-text).
+  - A `string` is a few lowercase words, like `mauris amet sapien`, so a failure is easy to
+    read. It's never empty, with no spaces around it and never several in a row, so it can be
+    found again as [text](#variables-as-text).
   - The report shows the values a failed run had.
   - A generated value is rarely one that's on the page. To act on something that's
     there, read it with a `some(...)`.
@@ -637,7 +639,7 @@ invariant cells_are_unique(x: nat, y: nat)
 
 These can't be used as names: `enum`, `pattern`, `behaviour`, `invariant`, `is`,
 `where`, `and`, `click`, `right`, `hover`, `drag`, `type`, `keypress`, `assert`, `for`, `pick`, `match`, `within`, `in`, `all`, `some`,
-`none`, `len`, `true`, `false`, `nat`, `bool`, `string`, `_`. Enum cases, tags and
+`none`, `len`, `true`, `false`, `nat`, `bool`, `string`, `rawstring`, `_`. Enum cases, tags and
 attributes can be any of these (`Side.right`), because they're the page's words.
 
 ## Running
