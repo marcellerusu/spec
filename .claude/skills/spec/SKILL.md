@@ -9,11 +9,21 @@ A `.spec` file describes what a web app does. The runner checks it against the r
 
 1. List the app's states and what the user can do.
 2. Write a `pattern` for each kind of element. All state has to be in the DOM, as attributes or text. Prefer roles and ARIA (`aria-checked`) over `data-*`.
-3. Write a `behaviour` for each thing the user can do: a `where` for when it can happen, the actions, then `assert` what changed. Not scenarios: the runner's walks put behaviours together and reach every state. A behaviour has to hold in any state where its `where` does, not only on a fresh page.
-4. Write an `invariant` for what holds in every state. To check that a behaviour leaves something else alone, `pick` it before acting and `assert` it's still there after.
+3. Write an `invariant` for each rule the page keeps in every state. Make these strong: they carry most of the spec.
+4. Write a `behaviour` for each thing the user can do: a `where` for when it can happen, the actions, then `assert` what changed. Not scenarios: the runner's walks put behaviours together and reach every state. A behaviour has to hold in any state where its `where` does, not only on a fresh page.
 5. Run it. If there's no app yet, build one.
 
 Only specify what matters: the app is free to choose the rest. There are no comments.
+
+## Elegance first
+
+Write the simplest spec that's true, then tighten it through better invariants and behaviours. Never make a behaviour defensive.
+
+- **Rules go in invariants.** If something holds in every state, write it once as an `invariant`, not as a guard in a `where` or an `assert` repeated in each behaviour. For example, titles are unique: one `invariant card_titles_are_unique`, and no `len(card(title, ...)) == 1` in `move`.
+- **A behaviour says one thing**: what the user does and what changes because of it. `move` drags a card and asserts it's in the new column. It doesn't recheck counts, other cards or other filters.
+- **A `where` is when the user can do it, not how to avoid trouble.** Don't add a `where` so the walk never reaches a state that would break an invariant, such as `where none(card(title, ...))` on `create`. If a walk breaks an invariant, the invariant caught a real problem.
+- **Don't `pick` something else just to check it's untouched.** A `pick` before the first action is part of the `where`, so the behaviour stops running in the simplest states. For example, `move` would never run with a single card on the board. Leave that check out, or make it an invariant.
+- **Constrain later.** When a run shows a real gap, fix it by strengthening an invariant or sharpening a behaviour, not by adding guards.
 
 ## Build or fix an app
 
@@ -54,6 +64,12 @@ pattern item(desc: string, checked: bool) is
     <any role="checkbox" aria-checked={checked} />
   </any>
 
+invariant desc_is_unique(desc: string)
+  where some(item(desc, _))
+{
+  assert len(item(desc, _)) == 1
+}
+
 invariant exactly_one_filter_active() {
   assert len(filter(_, active: true)) == 1
 }
@@ -63,9 +79,7 @@ behaviour apply_filter(kind: Filter) {
   assert some(filter(kind, active: true))
 }
 
-behaviour add_item(text: string)
-  where none(item(desc: text, _))
-{
+behaviour add_item(text: string) {
   type text <any role="textbox" />
   keypress .enter
   assert some(item(desc: text, checked: false))

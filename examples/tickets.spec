@@ -56,6 +56,12 @@ invariant cards_are_in_their_column(column: Status, status: Status)
   assert status == column
 }
 
+invariant card_titles_are_unique(title: string)
+  where some(card(title, _, _, _))
+{
+  assert len(card(title, _, _, _)) == 1
+}
+
 invariant one_filter_per_assignee(assignee: string)
   where some(card(_, _, assignee, _))
 {
@@ -125,14 +131,9 @@ behaviour create_for_existing(
 
 behaviour move(title: string, from: Status, to: Status)
   where some(card(title, _, _, status: from))
-    and len(card(title, _, _, _)) == 1
 {
-  pick card(title: other, _, _, status) in all(card(_, _, _, _))
-    where other != title
   drag card(title, _, _, _) to column(status: to)
   assert some(card_in(column: to, title, _, _, status: to))
-  assert len(card(title, _, _, _)) == 1
-  assert some(card(title: other, _, _, status))
 }
 
 behaviour toggle_filter(assignee: string, active: bool)
@@ -142,6 +143,5 @@ behaviour toggle_filter(assignee: string, active: bool)
     where other != assignee
   click filter(assignee, _)
   assert none(filter(assignee, active))
-  assert len(filter(assignee, _)) == 1
   assert some(filter(assignee: other, active: other_active))
 }
