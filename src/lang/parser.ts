@@ -46,7 +46,6 @@ export type Stmt = Pos &
     | { k: 'keypress'; key: string }
     | { k: 'assert'; conds: Cond[] }
     | { k: 'for'; read: Expr; all: Expr; where: Cond[]; body: Stmt[] } // for read in all(all)
-    | { k: 'pick'; read: Expr; all: Expr; where: Cond[] }
     | { k: 'within'; pattern: Expr; body: Stmt[] }
     | { k: 'call'; name: string; args: Arg[] }
     | { k: 'match'; name: string; arms: (Pos & { name: string; body: Stmt[] })[] }
@@ -62,7 +61,7 @@ export type Decl = Pos &
 // Words with a meaning in the language, so nothing can be named after them. Enum cases,
 // tags and attributes can: they're the page's words, and can't be confused with these.
 const KEYWORDS = new Set(
-  ('enum pattern behaviour invariant is where and click right hover drag type keypress assert for pick match within in all some none len ' +
+  ('enum pattern behaviour invariant is where and click right hover drag type keypress assert for match within in all some none len ' +
     'true false nat bool string rawstring _').split(' '),
 )
 
@@ -216,10 +215,15 @@ export function parse(src: string): Decl[] {
     }
     if (maybe('assert')) return { k: 'assert', conds: conds(), line }
     if (maybe('for')) {
-      const from = readFrom()
-      return { k: 'for', ...from, body: block(), line }
+      const read = expr()
+      eat('in')
+      eat('all')
+      eat('(')
+      const all = expr()
+      eat(')')
+      const where = maybe('where') ? conds() : []
+      return { k: 'for', read, all, where, body: block(), line }
     }
-    if (maybe('pick')) return { k: 'pick', ...readFrom(), line }
     if (maybe('within')) return { k: 'within', pattern: expr(), body: block(), line }
     if (maybe('match')) {
       const name = newName('the name of an enum value')
@@ -243,17 +247,6 @@ export function parse(src: string): Decl[] {
   function typedText(): Expr {
     const t = toks[i++]
     return t.t === 'str' ? { k: 'str', v: t.v, line: t.line } : { k: 'name', name: t.v as string, line: t.line }
-  }
-
-  // `d in all(p) where cond`, after `for` or `pick`
-  function readFrom(): { read: Expr; all: Expr; where: Cond[] } {
-    const read = expr()
-    eat('in')
-    eat('all')
-    eat('(')
-    const all = expr()
-    eat(')')
-    return { read, all, where: maybe('where') ? conds() : [] }
   }
 
   function arg(): Arg {

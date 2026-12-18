@@ -172,7 +172,6 @@ describe('conditions', () => {
       `{ click cell(x: x - 1, y, _, _) }`,
       `{ for cell(x: a, _, _, _) in all(cell(x: x - 1, y, _, _)) {} }`,
       `{ for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where none(cell(x: a - 1, y, _, _)) {} }`,
-      `{ pick cell(x: a, _, _, _) in all(cell(_, _, _, _)) where none(cell(x: a - 1, y, _, _)) }`,
     ])
       await expect(/`x` is a nat, got -1/, page, b(body))
     await expect('never', page, b(`and some(cell(x, y, state: .open, _)) and none(cell(x: x - 1, y, _, _)) {}`))
@@ -210,13 +209,6 @@ describe('behaviours', () => {
       assert len(cell(_, _, state: .init, _)) == 1
     }`)
     await expect(/doesn't fit/, cell(0, 0, 'open', 'false') + `<b data-state="open"></b>`, `behaviour b() { for cell(x, _, _, _) in all(<any data-state="open" />) {} }`)
-  })
-
-  test('pick: one match for the rest of the block', async () => {
-    const page = cell(1, 0, 'open', 'true') + cell(5, 5, 'open', 'false') + cell(0, 0, 'open', 'false')
-    const pick = `pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _)) where none(around(x: i, y: j, _, mine: true))`
-    await expect('pass', page, `behaviour b() { ${pick} assert i == 5 and j == 5 }`)
-    await expect('never', cell(0, 0, 'init', 'false'), `behaviour b() { ${pick} }`)
   })
 
   test('every combination of enum inputs is run, and other inputs are generated', async () => {
@@ -295,11 +287,10 @@ describe('within', () => {
       b(`within <p /> { drag <b /> to <i /> assert some(<i data-hit />) }`))
   })
 
-  test('conditions, for and pick only look inside, and not at the element itself', async () => {
+  test('conditions and for only look inside, and not at the element itself', async () => {
     await expect('pass', page, b(`within <any id="b" /> { assert len(<b />) == 2 and len(<b />) == len(<b />) and none(<b>1</b>) and none(<div />) } assert len(<b />) == 3`))
     const cells = `<p>${cell(1, 0, 'open', 'false')}</p>${cell(2, 0, 'open', 'false')}<b data-state="open"></b>`
-    for (const read of ['for', 'pick'])
-      await expect('pass', cells, b(`within <p /> { ${read} cell(x, _, _, _) in all(<any data-state="open" />) where some(cell(x, _, _, _)) ${read === 'for' ? '{ assert x == 1 }' : 'assert x == 1'} }`), 20)
+    await expect('pass', cells, b(`within <p /> { for cell(x, _, _, _) in all(<any data-state="open" />) where some(cell(x, _, _, _)) { assert x == 1 } }`), 20)
   })
 
   test('can be nested, and ends with its block', async () =>
@@ -573,10 +564,5 @@ describe('walks', () => {
   test('a walk ends when nothing can happen', async () => {
     const { results, steps } = await walk(`<p>`, `behaviour b() where some(<b />) {}`, 3, 10)
     assert.deepEqual([results[0].passed, steps], [0, 0])
-  })
-
-  test('a pick that finds nothing before any action means the step cannot happen', async () => {
-    const { results } = await walk(`<p>`, `pattern bold(s: string) is <b>{s}</b> behaviour b() { pick bold(s) in all(bold(_)) click <p /> } behaviour c() { click <p /> }`, 3, 5)
-    assert.deepEqual(results.map((r) => [r.name, r.passed, r.failures.length]), [['b', 0, 0], ['c', 15, 0]])
   })
 })

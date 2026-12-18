@@ -182,9 +182,8 @@ describe('compile errors', () => {
     fails(`behaviour b() { within { click <b /> } }`, /expected a value, found "{"/)
     fails(`behaviour b() { within <p /> click <b /> }`, /expected "{", found "click"/)
     fails(`behaviour b() { within 3 {} }`, /expected a pattern, got 3/)
-    // mistakes inside are found, and names from a `pick` end with the block
+    // mistakes inside are found
     fails(`behaviour b() { within <p /> { click cell(x: z, _, _, _) } }`, /unknown name `z`/)
-    fails(`behaviour b() { within <p /> { pick cell(x: i, _, _, _) in all(cell(_, _, _, _)) } click cell(x: i, _, _, _) }`, /unknown name `i`/)
   })
 
   test('keypress needs a known key, and has no target', () => {
@@ -208,7 +207,6 @@ describe('compile errors', () => {
     fails(inv(`match s { .init {} .open { keypress .space } .flagged {} }`), /can only contain `assert`, `for`, `match` and `within`/)
     fails(inv(`within <p /> { click <b /> }`), /can only contain `assert`, `for`, `match` and `within`/)
     assert.doesNotThrow(() => compile(HEADER + inv(`within <p /> { ${loop} { assert some(cell(x, _, _, _)) } }`)))
-    fails(inv(`pick cell(x, _, _, _) in all(cell(_, _, _, _))`), /can't `pick` one match at random: use `for`/)
   })
 
   test('syntax errors give a line', () => assert.throws(() => compile('pattern p is <any', 'f.spec'), /^Error: f\.spec:1:/))
@@ -232,13 +230,6 @@ describe('compile errors', () => {
     mistake('cell(_, _, _, _)', /expected some\(\.\.\.\), none.* or a comparison.*, found "cell"/)
     mistake('', /expected some\(\.\.\.\), none.* or a comparison.*, found "}"/)
     mistake('len(<b />) != 1', /expected "=="/)
-  })
-
-  test('mistakes after a pick', () => {
-    const pick = `pick cell(x: i, y: j, _, _) in all(cell(_, _, _, _))`
-    fails(`behaviour b() { ${pick} click cell(x: z, y: j, _, _) }`, /unknown name `z`/)
-    fails(`behaviour b() { ${pick} ${pick} }`, /`i` is already defined/)
-    fails(`behaviour b() { ${pick} where some(cell(x: z, y: j, _, _)) }`, /unknown name `z`/)
   })
 
   test('invariants', () => {
@@ -287,6 +278,5 @@ describe('inputs and match', () => {
     fails(b(`match x { .mouse {} }`), /match needs an enum value/)
     fails(b(`match nope { .mouse {} }`), /unknown name `nope`/)
     fails(b(`match input { .mouse {} .key { click cell(x: z, y, _, _) } }`), /unknown name `z`/)
-    fails(b(`match input { .mouse { pick cell(x: i, y: _, _, _) in all(cell(_, _, _, _)) } .key {} } click cell(x: i, y, _, _)`), /unknown name `i`/)
   })
 })

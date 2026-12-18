@@ -26,7 +26,7 @@ export type FailureReport = {
   /** the steps that led here, as calls in the spec's syntax, the last one failing; how many there were before shrinking; and the walk's seed */
   walk: { calls: string[]; from: number; seed: number }
 }
-/** Something a step was in the middle of: a behaviour, a `for`, a `pick`, a `within` or an invariant. */
+/** Something a step was in the middle of: a behaviour, a `for`, a `within` or an invariant. */
 type Step = { name: string; values: Values }
 
 /** The app is wrong. */
@@ -35,7 +35,7 @@ class Failure extends Error {
     super(message)
   }
 }
-/** This step can't happen, e.g. there's nothing to pick. */
+/** This step can't happen: it calls a behaviour whose `where` doesn't hold, before any action. */
 class Skip extends Error {}
 
 /** One walk, in one copy of the app. */
@@ -48,10 +48,6 @@ class Run {
   checking?: string
   /** the patterns of the `within`s it's in, outermost first */
   scope: PNode[] = []
-  /** what each `pick` in the step took, in order */
-  picks: Values[] = []
-  /** what each `pick` in the step should take, if it's still there: a replay repeats the choices of the walk it replays */
-  replay: Values[] = []
 
   /** `random` is where every choice comes from, so a seed repeats them */
   constructor(readonly app: app.App, readonly invariants: Invariant[], readonly passed: (name: string) => void, readonly random: () => number) {}
@@ -66,22 +62,18 @@ class Run {
     return 'disabled'
   }
 
-  /** Runs `s` as a step, with its values. A `pick` in it takes what it took before, if it's still there, and `s` gets what each one took. */
+  /** Runs `s` as a step, with its values. */
   step(s: WalkStep): Outcome {
     if (!this.canCall(s.b, s.values)) return 'disabled'
     this.acted = false
     this.steps = []
     this.scope = []
-    this.replay = [...s.picks]
-    this.picks = []
     try {
       this.behaviour(s.b, s.values)
       return 'ok'
     } catch (e) {
       if (!(e instanceof Skip)) throw e
-      return this.acted ? 'stuck' : 'disabled'
-    } finally {
-      s.picks = this.picks
+      return 'disabled'
     }
   }
 
@@ -126,15 +118,6 @@ class Run {
       case 'forAll':
         for (const values of findAll(root(), cmd.node)) this.inside(cmd.label, values, () => this.all(cmd.body(values)))
         return
-      case 'pick': {
-        const passes = (values: Values) => cmd.guard(values).every((cond) => this.holds(cond, root))
-        const found = shuffle(findAll(root(), cmd.node), this.random)
-        const want = this.replay.shift()
-        const values = (want && found.find((values) => same(values, want) && passes(values))) || found.find(passes)
-        if (!values) throw new Skip()
-        this.picks.push(values)
-        return this.inside(cmd.label, values, () => this.all(cmd.body(values)))
-      }
       case 'call':
         if (this.canCall(cmd.behaviour, cmd.c)) return this.behaviour(cmd.behaviour, cmd.c)
         // before any action it's only a bad pick; after one, the spec led the page here
@@ -229,8 +212,6 @@ function one(root: ParentNode, node: PNode, where: Where, what = ''): HTMLElemen
   return found[0] as HTMLElement
 }
 
-const same = (a: Values, b: Values) => Object.keys(b).every((k) => a[k] === b[k])
-
 /** A source of random numbers in [0, 1) that `seed` always starts the same way (mulberry32, from a splitmix32 of the seed). */
 function seeded(seed: number): () => number {
   let h = (seed + 0x9e3779b9) | 0
@@ -258,14 +239,11 @@ function shuffle<T>(list: T[], random: () => number): T[] {
 /** A behaviour with one combination of its enum inputs. */
 type Variant = { b: Behaviour; inputs: Values; name: string }
 
-/** One step of a walk: a behaviour, its values, and what each `pick` in it took. */
-type WalkStep = { b: Behaviour; name: string; values: Values; picks: Values[] }
+/** One step of a walk: a behaviour and its values. */
+type WalkStep = { b: Behaviour; name: string; values: Values }
 
-/**
- * What became of a step. 'disabled': its `where`, or a `pick` before any action, didn't hold, so it did nothing.
- * 'stuck': a `pick` found nothing after an action, so the page is halfway through it.
- */
-type Outcome = 'ok' | 'disabled' | 'stuck'
+/** What became of a step. 'disabled': its `where` didn't hold, so it did nothing. */
+type Outcome = 'ok' | 'disabled'
 
 /** A failure, and the walk that led to it. */
 type Caught = { failure: Failure; walk: WalkStep[]; steps: Step[]; checking?: string; errors: string[]; readsHover: boolean }
@@ -287,9 +265,9 @@ export type Options = {
  * Runs `walks` walks. Each opens a fresh app and runs up to `steps` behaviours, one after another, each picked at
  * random from those whose `where` holds. A failure is shrunk, so it's easy to read. The invariants' results come first.
  *
- * Walk `w` has the seed `seed + w`, and a walk depends on nothing else: which behaviour is next, its values, what
- * each `pick` takes, and the app's own `Math.random` all come from it. So one walk is run again, and shrunk the same
- * way, with that seed and `walks` 1.
+ * Walk `w` has the seed `seed + w`, and a walk depends on nothing else: which behaviour is next, its values, and the
+ * app's own `Math.random` all come from it. So one walk is run again, and shrunk the same way, with that seed and
+ * `walks` 1.
  */
 export function runSpec(src: string, file: string, html: string, { walks, steps, seed, shrink: shrinks = true }: Options): { results: Result[]; steps: number } {
   const decls: (Behaviour | Invariant)[] = Object.values(compile(src, file))
@@ -343,7 +321,7 @@ export function runSpec(src: string, file: string, html: string, { walks, steps,
 }
 
 /**
- * Adds steps to `walk` until there are `steps` of them, nothing can happen, or a `pick` finds nothing after an action.
+ * Adds steps to `walk` until there are `steps` of them, or nothing can happen.
  * A case that hasn't run in this walk goes first, so it tries each one it can before it repeats one. Its first step
  * tries `first` before the others: walks have consecutive seeds, so they start with every case in turn.
  */
@@ -356,7 +334,7 @@ function randomWalk(run: Run, variants: Variant[], first: Variant | undefined, w
     const unseen = order.filter((v) => !ran.has(v))
     if (first && !walk.length) unseen.unshift(...unseen.splice(unseen.indexOf(first), 1))
     for (const v of [...unseen, ...order.filter((v) => ran.has(v))]) {
-      const s: WalkStep = { b: v.b, name: v.name, values: {}, picks: [] }
+      const s: WalkStep = { b: v.b, name: v.name, values: {} }
       walk.push(s) // first, so a failure has it
       const done = run.start(s, v.inputs)
       if (done === 'ok') {
@@ -364,7 +342,6 @@ function randomWalk(run: Run, variants: Variant[], first: Variant | undefined, w
         continue next
       }
       walk.pop()
-      if (done === 'stuck') return
     }
     return // nothing can happen
   }
@@ -374,7 +351,7 @@ function randomWalk(run: Run, variants: Variant[], first: Variant | undefined, w
  * Runs `plan` again in `run`, a fresh copy of the app. A failure comes back with the steps up to it. A step that
  * can't happen any more is left out: without the step that made a card, the steps that used it go too.
  */
-function replay(run: Run, plan: WalkStep[]): Caught | 'passes' | 'invalid' {
+function replay(run: Run, plan: WalkStep[]): Caught | 'passes' {
   const walk: WalkStep[] = []
   try {
     run.checkInvariants('on page load')
@@ -382,7 +359,6 @@ function replay(run: Run, plan: WalkStep[]): Caught | 'passes' | 'invalid' {
       walk.push({ ...s })
       const done = run.step(walk.at(-1)!)
       if (done === 'disabled') walk.pop()
-      if (done === 'stuck') return 'invalid'
     }
     return 'passes'
   } catch (e) {
@@ -430,7 +406,7 @@ function renamed(plan: WalkStep[]): WalkStep[] {
     }
   const rename = (values: Values) =>
     Object.fromEntries(Object.entries(values).map(([k, v]) => [k, typeof v === 'string' ? (names.get(v) ?? v) : v]))
-  return plan.map((s) => ({ ...s, values: rename(s.values), picks: s.picks.map(rename) }))
+  return plan.map((s) => ({ ...s, values: rename(s.values) }))
 }
 
 /** A step as a call in the spec's syntax: `move(title: "title 1", from: .todo, to: .done)`. */

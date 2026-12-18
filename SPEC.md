@@ -299,14 +299,14 @@ pattern b is a & <div><div /></div>
 - **One element can satisfy several children.** `<any><b /></any> & <any><b /></any>`
   needs only one `b`.
 - It works wherever a pattern does: `click p & q`, `some(p & q)`, `all(p & q)`.
-  The pattern after `for` or `pick` is the exception: it has to be a single call.
+  The pattern after `for` is the exception: it has to be a single call.
 - **There's no spread or override.** To vary part of a pattern, make that part a
   parameter.
 
 ### Reading values back
 
 Matching a pattern against the page can also fill in its parameters. That's where
-a behaviour's values come from, and the names in a `for` or `pick`.
+a behaviour's values come from, and the names in a `for`.
 
 - A parameter can only be read back if it goes **straight to an attribute or
   text**.
@@ -453,7 +453,6 @@ doesn't come from the page, so the runner supplies it.
 | `keypress .key` | Press a key. |
 | `assert cond` | Fail the test if `cond` is false. |
 | `for d in all(p) where cond { ... }` | Run the block for each set of values `d` reads from the elements matching `p`. The `where` is optional. |
-| `pick d in all(p) where cond` | Take one of those sets at random and use its values in the rest of the block. The `where` is optional. |
 | `match name { .case { ... } }` | Run the block for the case `name` is. |
 | `within p { ... }` | Run the block, looking only inside the one element matching `p`. |
 | `name(args)` | Call another behaviour. |
@@ -532,21 +531,6 @@ the `<body>`.
   - If a snapshot doesn't fit `d` (e.g. it's missing `data-x`), the spec fails
     at that line.
 
-### `pick`
-
-```
-pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
-  where some(around(x: i, y: j, _, mine: true))
-```
-
-- It's for values that can't be chosen in the behaviour's own `where`, because
-  they depend on what earlier actions did.
-- It reads like `for`, with the same rules for `d` and the list, but takes **one**
-  match at random from those that pass its `where`.
-- Its names can be used until the end of the block it's in.
-- If nothing passes before the step's first action, the step can't happen, and the walk tries
-  another: a `pick` at the start is part of the `where`. After an action, the walk ends there.
-
 ### `match`
 
 ```
@@ -560,12 +544,11 @@ match input {
 ```
 
 - It takes the name of an enum value: an input, or one read from the page
-  (a parameter, or a name from a `for` or `pick`).
+  (a parameter, or a name from a `for`).
 - **Every case needs a block**, exactly one, so a case added to the enum later can't
   be forgotten. There's no default. A case where nothing happens is written `.open {}`.
 - It looks at the value, not at the page: a `state` read before an action is still
   the old one after it.
-- Each block is its own scope: names from a `pick` in it end with it.
 - If a behaviour starts with a `match` whose block starts with a call, that call's
   `where` is part of the behaviour's own for that case, as if the `match` weren't there.
 
@@ -593,7 +576,7 @@ a pattern is what it matches. `within` is how to click the button in it.
 - Both sides of a `drag` are inside, so it can't go from one `within` to another.
 - **A behaviour called in the block sees the whole page**, and so do the invariants checked after an
   action: they mean the same everywhere.
-- A `within` in a `within` looks inside the outer one. Names from a `pick` end with the block.
+- A `within` in a `within` looks inside the outer one.
 
 ## Invariants
 
@@ -610,8 +593,7 @@ invariant cells_are_unique(x: nat, y: nat)
 - It's written like a behaviour, but **`where` means every match**, not one
   picked at random.
 - The body can only contain `assert`, `for`, `match` and `within`, nested in any way: it looks
-  at the page and never acts on it. There's no `pick`, which would check one match at
-  random: use a `for` to check them all. An invariant can't be called.
+  at the page and never acts on it. An invariant can't be called.
 - It only sees the page as it is now, so it can't compare before and after.
 - Use one for what has to hold in every state (e.g. cells are unique). It's
   stricter than an `assert` in a behaviour: it removes freedom from the app in
@@ -623,10 +605,9 @@ invariant cells_are_unique(x: nat, y: nat)
 
 ### Making a new name vs using one
 
-- **New names are made in exactly three places:**
+- **New names are made in exactly two places:**
   - pattern, behaviour and invariant parameters,
-  - the names in the pattern on the left of a `for ... in`,
-  - the names in the pattern on the left of a `pick ... in`.
+  - the names in the pattern on the left of a `for ... in`.
 - **Everywhere else, a name is a use.** `cell(x: x1, y: y1, _, _)` means the cell
   at the existing `x1, y1`. A name that hasn't been made yet is an error.
 - **Reusing a name that's already in scope (shadowing) is an error.**
@@ -639,7 +620,7 @@ invariant cells_are_unique(x: nat, y: nat)
 ### Reserved words
 
 These can't be used as names: `enum`, `pattern`, `behaviour`, `invariant`, `is`,
-`where`, `and`, `click`, `right`, `hover`, `drag`, `type`, `keypress`, `assert`, `for`, `pick`, `match`, `within`, `in`, `all`, `some`,
+`where`, `and`, `click`, `right`, `hover`, `drag`, `type`, `keypress`, `assert`, `for`, `match`, `within`, `in`, `all`, `some`,
 `none`, `len`, `true`, `false`, `nat`, `bool`, `string`, `rawstring`, `_`. Enum cases, tags and
 attributes can be any of these (`Side.right`), because they're the page's words.
 
@@ -659,17 +640,15 @@ to build a state for it: the walks get there. `examples/tickets.spec` is written
   every case in turn.
 - A behaviour has to hold **in every state where its `where` does**, not just on a fresh
   page: `assert len(item(_, _, _)) == 2` after adding two items assumes the list was empty.
-- A walk ends after its last step, when no behaviour can happen, or when a `pick` finds
-  nothing after an action.
+- A walk ends after its last step, or when no behaviour can happen.
 - The invariants are checked on page load and after every action.
 - **A failure is shrunk.** The first walk to find it is replayed without one of its steps,
   as long as it still fails on the same line with the same message, until no step can go.
   A step that can't happen any more goes too: without the step that made a card, the steps
   that used it. Then, in every walk that found it, each generated string is renamed after
-  its parameter (`"title 1"`), if it still fails. A replayed `pick` takes what it took
-  before, if that's still there.
-- **A walk depends only on its seed**: which behaviour is next, its values, what each `pick`
-  takes, and the app's own `Math.random` all come from it. Walk `w` gets `seed + w`, so one
+  its parameter (`"title 1"`), if it still fails.
+- **A walk depends only on its seed**: which behaviour is next, its values, and the app's
+  own `Math.random` all come from it. Walk `w` gets `seed + w`, so one
   walk runs again, and shrinks the same way, on its own. The seed is new each time, unless
   `--seed` gives one.
 - The app is one HTML file that's ready as soon as it's parsed.
@@ -681,7 +660,7 @@ to build a state for it: the walks get there. `examples/tickets.spec` is written
   and how often it held or got to its end, also when another behaviour called it
   (`✓ move ×89`), so something rare stands out. A behaviour with enum [inputs](#inputs)
   gets the worst of its cases.
-- `failed` shows the spec line, the values of each behaviour, `for`, `pick`, `within` and invariant it
+- `failed` shows the spec line, the values of each behaviour, `for`, `within` and invariant it
   was in (`in expand with {...}`), any JS errors in the app, and a note if its script looked
   for `:hover`. The same failure is shown once, however many walks ran into it.
 - Under it are the steps of the shrunk walk, as calls: `move(title: "title 1", from: .todo,
@@ -713,7 +692,7 @@ None of this is part of the language.
 - **Everything from `run.ts` down runs in the browser, and is synchronous.** The app is in an
   iframe on the same page, so acting on it and reading it are function calls.
 - **Mistakes are found at compile time:** every behaviour is built once with stand-in values,
-  entering every `for` body, every block of a `match` and everything after a `pick`. Only
+  entering every `for` body and every block of a `match`. Only
   whether a computed number is a `nat` is checked while a spec runs.
 - **CSS narrows, JS decides.** A pattern's tags, exact strings and which attributes are present
   go into a CSS selector. Numbers, ranges, text and nesting are checked in JS.
@@ -724,11 +703,9 @@ None of this is part of the language.
 - `drag` in apps that follow mouse or pointer events.
 - Failing a walk when reading a text could give several answers.
 - Seeding the app's other randomness: `Date.now()`, `crypto.getRandomValues`.
-- Comparing the page before and after an action (`old(...)`). Today a behaviour checks
-  that it leaves the rest alone with a `pick` before acting, which needs something else
-  to be there.
+- Comparing the page before and after an action (`old(...)`).
 - Other keys for `keypress` (letters, digits), and modifiers (ctrl, shift).
 - A "not" for conditions.
 - Candidates from several `some(...)` clauses: today one has to read every
   parameter.
-- Values in the pattern after `for` or `pick`, not just new names and `_`.
+- Values in the pattern after `for`, not just new names and `_`.

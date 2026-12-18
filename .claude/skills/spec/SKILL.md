@@ -22,7 +22,6 @@ Write the simplest spec that's true, then tighten it through better invariants a
 - **Rules go in invariants.** If something holds in every state, write it once as an `invariant`, not as a guard in a `where` or an `assert` repeated in each behaviour. For example, titles are unique: one `invariant card_titles_are_unique`, and no `len(card(title, ...)) == 1` in `move`.
 - **A behaviour says one thing**: what the user does and what changes because of it. `move` drags a card and asserts it's in the new column. It doesn't recheck counts, other cards or other filters.
 - **A `where` is when the user can do it, not how to avoid trouble.** Don't add a `where` so the walk never reaches a state that would break an invariant, such as `where none(card(title, ...))` on `create`. If a walk breaks an invariant, the invariant caught a real problem.
-- **Don't `pick` something else just to check it's untouched.** A `pick` before the first action is part of the `where`, so the behaviour stops running in the simplest states. For example, `move` would never run with a single card on the board. Leave that check out, or make it an invariant.
 - **An action already checks its target.** `click`, `hover`, `type` and `drag` fail unless exactly one element matches, so `click option(assignee)` already says the option is there. Don't assert it first. Never stand in for it with a count like `len(option(_)) == len(filter(_, _))`, which passes with the wrong names anyway.
 - **One behaviour per finished action.** Opening the form, filling it in and submitting it is one behaviour, `create`, that asserts what the submit changed. Not `open_form` and `pick_assignee` as separate steps.
 - **One behaviour for both directions.** When an action flips something, read it from the page and assert it's gone: `toggle_item` with `assert none(item(desc, checked))`, not `check_item` and `uncheck_item`.
@@ -32,9 +31,9 @@ Write the simplest spec that's true, then tighten it through better invariants a
 
 ## Review a spec
 
-Once it passes, go through every `assert`, `where` and `pick` in each behaviour and ask: if I delete this, does the spec stop checking something an invariant or the next action doesn't already check? If not, delete it and rerun. Most specs get shorter and stronger this way.
+Once it passes, go through every `assert` and `where` in each behaviour and ask: if I delete this, does the spec stop checking something an invariant or the next action doesn't already check? If not, delete it and rerun. Most specs get shorter and stronger this way.
 
-- A behaviour that runs much less often than the others (`×3` next to `×30`) usually has a `where` or `pick` that's too narrow.
+- A behaviour that runs much less often than the others (`×3` next to `×30`) usually has a `where` that's too narrow.
 - A behaviour that takes much longer than the others is usually a scenario.
 - A rule you find yourself asserting in two behaviours is an invariant you haven't written yet.
 

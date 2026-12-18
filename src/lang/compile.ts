@@ -358,12 +358,11 @@ class Compiler {
     }
   }
 
-  // an invariant only looks at the page, and holds for all of it: `pick` would check one match at random
+  // an invariant only looks at the page
   onlyChecks(stmts: Stmt[]) {
     for (const st of stmts)
       if (st.k === 'for' || st.k === 'within') this.onlyChecks(st.body)
       else if (st.k === 'match') for (const arm of st.arms) this.onlyChecks(arm.body)
-      else if (st.k === 'pick') throw new SpecError(`an invariant can't \`pick\` one match at random: use \`for\` to check them all`, st.line)
       else if (st.k !== 'assert') throw new SpecError(`an invariant can only contain \`assert\`, \`for\`, \`match\` and \`within\``, st.line)
   }
 
@@ -424,12 +423,7 @@ class Compiler {
   }
 
   block(stmts: Stmt[], s: Scope): Command[] {
-    // the names a `pick` makes are for the rest of its block, so the rest is its body
-    const i = stmts.findIndex((st) => st.k === 'pick')
-    const before = stmts.slice(0, i < 0 ? undefined : i).flatMap((st) => this.commands(this.where(st.line), () => this.stmt(st, s)))
-    if (i < 0) return before
-    const pick = stmts[i] as Stmt & { k: 'pick' }
-    return [...before, ...this.commands(this.where(pick.line), () => this.pick(pick, stmts.slice(i + 1), s))]
+    return stmts.flatMap((st) => this.commands(this.where(st.line), () => this.stmt(st, s)))
   }
 
   stmt(st: Stmt, s: Scope): Command[] {
@@ -468,9 +462,7 @@ class Compiler {
       case 'within':
         return [{ kind: 'within', node: this.pattern(st.pattern, s), body: this.block(st.body, s), where, label: this.label(where) }]
       case 'for':
-        return this.forIn(st as Stmt & { k: 'for' }, s, where)
-      case 'pick':
-        throw new Error('unreachable: block() handles pick')
+        return this.forIn(st, s, where)
     }
   }
 
@@ -492,23 +484,23 @@ class Compiler {
     return this.block(st.arms.find((arm) => arm.name === v.name)!.body, s)
   }
 
-  // `d in all(p)`, after `for` or `pick`: the elements to read, and how to read them through `d`
-  readFrom(st: Stmt & { k: 'for' | 'pick' }, s: Scope, where: Where) {
+  // `for d in all(p) where cond { ... }`: the body runs for each element, with the values read through `d`
+  forIn(st: Stmt & { k: 'for' }, s: Scope, where: Where): Command[] {
     const list = this.pattern(st.all, s)
 
     // the pattern after `for`: only new names and _
     const r = st.read
-    if (r.k !== 'call') throw new SpecError(`expected a pattern call after \`${st.k}\`, e.g. ${st.k} cell(x: x1, y: y1, _, _) in ...`, r.line)
+    if (r.k !== 'call') throw new SpecError(`expected a pattern call after \`for\`, e.g. for cell(x: x1, y: y1, _, _) in ...`, r.line)
     const d = this.patterns.get(r.name)
     if (!d) throw new SpecError(`unknown pattern \`${r.name}\``, r.line)
     const binders: Param[] = []
     const args = this.args(r.name, d.params, r.args, r.line).map(({ p, a }) => {
       if (a.value.k === 'any') return a
       if (a.value.k !== 'name')
-        throw new SpecError(`after \`${st.k}\`, each argument is a new name or _ (filter in all(...) instead)`, a.line)
+        throw new SpecError(`after \`for\`, each argument is a new name or _ (filter in all(...) instead)`, a.line)
       const name = a.value.name
       if (s.has(name) || binders.some((b) => b.name === name))
-        throw new SpecError(`\`${name}\` is already defined: reusing a name isn't allowed, pick a new one`, a.line)
+        throw new SpecError(`\`${name}\` is already defined: reusing a name isn't allowed, choose a new one`, a.line)
       binders.push({ ...p, name })
       return a
     })
@@ -530,27 +522,11 @@ class Compiler {
       for (const p of binders) vars.set(p.name, this.fromPage(p, b[p.name]))
       return vars
     }
-    return { node, fits, bind, standIns: this.standIns(binders), label: this.label(where) }
-  }
-
-  forIn(st: Stmt & { k: 'for' }, s: Scope, where: Where): Command[] {
-    const { node, fits, bind, standIns, label } = this.readFrom(st, s, where)
     const body = (b: Record<string, unknown>): Command[] => {
       const inner = bind(b)
       return this.guarded(st.where, inner, this.block(st.body, inner))
     }
-    if (this.dry) body(standIns)
-    return [fits, { kind: 'forAll', node, body, where, label }]
-  }
-
-  pick(st: Stmt & { k: 'pick' }, rest: Stmt[], s: Scope): Command[] {
-    const { node, fits, bind, standIns, label } = this.readFrom(st, s, this.where(st.line))
-    const guard = (b: Record<string, unknown>) => {
-      const vars = bind(b)
-      return st.where.map((c) => this.cond(c, vars))
-    }
-    const body = (b: Record<string, unknown>) => this.block(rest, bind(b))
-    if (this.dry) guard(standIns), body(standIns)
-    return [fits, { kind: 'pick', node, guard, body, where: this.where(st.line), label }]
+    if (this.dry) body(this.standIns(binders))
+    return [fits, { kind: 'forAll', node, body, where, label: this.label(where) }]
   }
 }
