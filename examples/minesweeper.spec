@@ -111,10 +111,3 @@ behaviour unflag(x: nat, y: nat, input: Input)
   }
   assert some(cell(x, y, state: .init, _))
 }
-
-behaviour flag_then_unflag(x: nat, y: nat, input: Input)
-  where some(cell(x, y, _, _))
-{
-  flag(x, y, input)
-  unflag(x, y, input)
-}
