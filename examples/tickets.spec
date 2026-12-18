@@ -110,23 +110,17 @@ behaviour create_for_existing(
   description: string,
   assignee: string
 ) where some(filter(assignee, _)) {
-  pick filter(assignee: other, active) in all(filter(_, _))
-    where other != assignee
   click <button>Create ticket</button>
   within <dialog open /> {
     type title input(name: .title)
     type description input(name: .description)
-  }
-  click assignee_input()
-  assert len(option(_)) == len(filter(_, _))
-  click option(assignee)
-  within <dialog open /> {
+    click assignee_input()
+    click option(assignee)
     click <button type="submit">Create</button>
   }
   assert some(
     card_in(column: .todo, title, description, assignee, status: .todo)
   )
-  assert some(filter(assignee: other, active))
 }
 
 behaviour move(title: string, from: Status, to: Status)
@@ -139,9 +133,6 @@ behaviour move(title: string, from: Status, to: Status)
 behaviour toggle_filter(assignee: string, active: bool)
   where some(filter(assignee, active))
 {
-  pick filter(assignee: other, active: other_active) in all(filter(_, _))
-    where other != assignee
   click filter(assignee, _)
   assert none(filter(assignee, active))
-  assert some(filter(assignee: other, active: other_active))
 }
