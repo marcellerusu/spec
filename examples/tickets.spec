@@ -5,38 +5,25 @@ enum Field { title, description, assignee }
 pattern field(name: Field, value: string) is
   <any data-field={name}>{value}</any>
 
-pattern ticket(
-  title: string,
-  description: string,
-  assignee: string,
-  status: Status
-) is
-  <any data-status={status}>
-    {field(name: .title, value: title)}
-    {field(name: .description, value: description)}
-    {field(name: .assignee, value: assignee)}
-  </any>
-
 pattern card(
   title: string,
   description: string,
   assignee: string,
   status: Status
 ) is
-  <any role="listitem">{ticket(title, description, assignee, status)}</any>
+  <any role="listitem">
+    <any data-status={status}>
+      {field(name: .title, value: title)}
+      {field(name: .description, value: description)}
+      {field(name: .assignee, value: assignee)}
+    </any>
+  </any>
 
 pattern column(status: Status) is
   <any role="list" data-status={status} />
 
-pattern card_in(
-  column: Status,
-  title: string,
-  description: string,
-  assignee: string,
-  status: Status
-) is
-  column(status: column)
-    & <any>{card(title, description, assignee, status)}</any>
+pattern card_in(title: string, column: Status) is
+  column(status: column) & <any>{card(title, _, _, _)}</any>
 
 pattern input(name: Field) is
   <any role="textbox" data-field={name} />
@@ -50,10 +37,10 @@ pattern option(assignee: string) is
 pattern filter(assignee: string, active: bool) is
   <button aria-pressed={active}>{assignee}</button>
 
-invariant cards_are_in_their_column(column: Status, status: Status)
-  where some(card_in(column, _, _, _, status))
+invariant cards_are_in_their_column(title: string, status: Status)
+  where some(card(title, _, _, status))
 {
-  assert status == column
+  assert some(card_in(title, column: status))
 }
 
 invariant card_titles_are_unique(title: string)
@@ -91,18 +78,16 @@ invariant no_active_filter_shows_every_card(assignee: string)
 behaviour create(title: string, description: string, assignee: string) {
   click <button>Create ticket</button>
   within <dialog open /> {
-    assert some(
-      <form>{ticket(title: "", description: "", assignee: "", status: .todo)}</form>
-    )
+    for field(_, value) in all(field(_, _)) {
+      assert value == ""
+    }
     type title input(name: .title)
     type description input(name: .description)
     type assignee assignee_input()
     click <button type="submit">Create</button>
   }
   assert none(<dialog open />)
-  assert some(
-    card_in(column: .todo, title, description, assignee, status: .todo)
-  )
+  assert some(card(title, description, assignee, status: .todo))
 }
 
 behaviour create_for_existing(
@@ -118,16 +103,14 @@ behaviour create_for_existing(
     click option(assignee)
     click <button type="submit">Create</button>
   }
-  assert some(
-    card_in(column: .todo, title, description, assignee, status: .todo)
-  )
+  assert some(card(title, description, assignee, status: .todo))
 }
 
-behaviour move(title: string, from: Status, to: Status)
-  where some(card(title, _, _, status: from))
+behaviour move(title: string, to: Status)
+  where some(card(title, _, _, _))
 {
   drag card(title, _, _, _) to column(status: to)
-  assert some(card_in(column: to, title, _, _, status: to))
+  assert some(card(title, _, _, status: to))
 }
 
 behaviour toggle_filter(assignee: string, active: bool)

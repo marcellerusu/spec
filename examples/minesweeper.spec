@@ -17,24 +17,11 @@ pattern around(x: nat, y: nat, state: State, mine: bool) is
   cell(_, _, state, mine)
     & <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} />
 
-behaviour open(x: nat, y: nat)
-  where some(cell(x, y, state: .init, _))
-{
-  click cell(x, y, _, _)
-  assert some(cell(x, y, state: .open, _)) 
-}
-
-behaviour expand(x: nat, y: nat)
-  where some(cell(x, y, state: .init, _))
+invariant empty_cells_open_their_neighbours(x: nat, y: nat)
+  where some(cell(x, y, state: .open, _))
     and none(around(x, y, _, mine: true))
 {
-  open(x, y)
-
-  for cell(x: x1, y: y1, _, _) in all(cell(_, _, state: .open, _))
-    where none(around(x: x1, y: y1, _, mine: true))
-  {
-    assert none(around(x: x1, y: y1, state: .init, _))
-  }
+  assert none(around(x, y, state: .init, _))
 }
 
 invariant cells_are_unique(x: nat, y: nat)
@@ -48,6 +35,13 @@ invariant board_matches_config(width: nat, height: nat, mines: nat)
 {
   assert len(cell(_, _, _, _)) == width * height
   assert len(cell(_, _, _, mine: true)) == mines
+}
+
+behaviour open(x: nat, y: nat)
+  where some(cell(x, y, state: .init, _))
+{
+  click cell(x, y, _, _)
+  assert some(cell(x, y, state: .open, _))
 }
 
 behaviour choose_level(level: Level) {
@@ -82,8 +76,9 @@ behaviour chord(x: nat, y: nat, input: Input)
   assert none(around(x, y, state: .init, mine: false))
 }
 
-behaviour flag(x: nat, y: nat, input: Input)
-  where some(cell(x, y, state: .init, _))
+behaviour toggle_flag(x: nat, y: nat, state: State, input: Input)
+  where some(cell(x, y, state, _))
+    and none(cell(x, y, state: .open, _))
 {
   match input {
     .mouse {
@@ -94,20 +89,6 @@ behaviour flag(x: nat, y: nat, input: Input)
       keypress .space
     }
   }
-  assert some(cell(x, y, state: .flagged, _))
-}
-
-behaviour unflag(x: nat, y: nat, input: Input)
-  where some(cell(x, y, state: .flagged, _))
-{
-  match input {
-    .mouse {
-      right click cell(x, y, _, _)
-    }
-    .spacebar {
-      hover cell(x, y, _, _)
-      keypress .space
-    }
-  }
-  assert some(cell(x, y, state: .init, _))
+  assert none(cell(x, y, state, _))
+  assert none(cell(x, y, state: .open, _))
 }

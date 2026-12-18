@@ -26,8 +26,9 @@ The spec is the source of truth. The loop:
   after an action, it checks the page as it is. An update that comes later, from a
   timer, a promise or a request, is too late, and the assertion fails.
 - **Unspecified behaviour is the spec author's responsibility.** Whatever the spec
-  doesn't constrain, the generated app is free to choose. Example: `expand` below
-  only asserts "not `init`", so a flagged cell may stop the cascade or may not.
+  doesn't constrain, the generated app is free to choose. Example:
+  `empty_cells_open_their_neighbours` below only asserts "not `init`", so a flagged
+  cell may stop the cascade or may not.
 - **No ambiguity.** When there's a choice between short and explicit, the syntax
   is explicit. Every argument is written out, and every new name is made in a
   place you can see.
@@ -53,41 +54,33 @@ pattern around(x: nat, y: nat, state: State, mine: bool) is
   cell(_, _, state, mine)
     & <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} />
 
-behaviour expand(x: nat, y: nat)
-  where some(cell(x, y, state: .init, _))
+invariant cells_are_unique(x: nat, y: nat)
+  where some(cell(x, y, _, _))
+{
+  assert len(cell(x, y, _, _)) == 1
+}
+
+invariant empty_cells_open_their_neighbours(x: nat, y: nat)
+  where some(cell(x, y, state: .open, _))
     and none(around(x, y, _, mine: true))
+{
+  assert none(around(x, y, state: .init, _))
+}
+
+behaviour open(x: nat, y: nat)
+  where some(cell(x, y, state: .init, _))
 {
   click cell(x, y, _, _)
   assert some(cell(x, y, state: .open, _))
-
-  for cell(x: x1, y: y1, _, _) in all(cell(_, _, state: .open, _))
-    where none(around(x: x1, y: y1, _, mine: true))
-  {
-    assert none(around(x: x1, y: y1, state: .init, _))
-  }
 }
 
-behaviour flag(x: nat, y: nat)
-  where some(cell(x, y, state: .init, _))
+behaviour toggle_flag(x: nat, y: nat, state: State)
+  where some(cell(x, y, state, _))
+    and none(cell(x, y, state: .open, _))
 {
   right click cell(x, y, _, _)
-  assert some(cell(x, y, state: .flagged, _))
-}
-
-behaviour unflag(x: nat, y: nat)
-  where some(cell(x, y, state: .init, _))
-{
-  flag(x, y)
-  right click cell(x, y, _, _)
-  assert some(cell(x, y, state: .init, _))
-}
-
-behaviour flag_around(x: nat, y: nat)
-  where some(cell(x, y, _, _))
-{
-  for cell(x: x1, y: y1, _, _) in all(around(x, y, state: .init, _)) {
-    flag(x: x1, y: y1)
-  }
+  assert none(cell(x, y, state, _))
+  assert none(cell(x, y, state: .open, _))
 }
 ```
 
@@ -310,8 +303,8 @@ a behaviour's values come from, and the names in a `for`.
 
 - A parameter can only be read back if it goes **straight to an attribute or
   text**.
-  `around` uses `x - 1`, so it can't be used to read values. That's why `expand`
-  and `flag_around` read through `cell`.
+  `around` uses `x - 1`, so it can't be used to read values. That's why
+  `empty_cells_open_their_neighbours` reads `x` and `y` through `cell`.
 - A parameter used in several places must have the **same value** in all of them
   (unification).
 - What's read is the set of **distinct values**, not elements. Identical sets are
@@ -380,8 +373,9 @@ by several `some(...)`s between them, it's an error.
 ```
 enum Input { mouse, spacebar }
 
-behaviour flag(x: nat, y: nat, input: Input)
-  where some(cell(x, y, state: .init, _))
+behaviour toggle_flag(x: nat, y: nat, state: State, input: Input)
+  where some(cell(x, y, state, _))
+    and none(cell(x, y, state: .open, _))
 {
   match input {
     .mouse { right click cell(x, y, _, _) }
@@ -390,15 +384,17 @@ behaviour flag(x: nat, y: nat, input: Input)
       keypress .space
     }
   }
-  assert some(cell(x, y, state: .flagged, _))
+  assert none(cell(x, y, state, _))
+  assert none(cell(x, y, state: .open, _))
 }
 ```
 
 A parameter that no `some(...)` in the `where` reads is an **input**: its value
-doesn't come from the page, so the runner supplies it.
+doesn't come from the page, so the runner supplies it. Here `state` comes from the
+page, and `input` is an input.
 
 - **An enum: every case**, each as if it were its own behaviour, with its own
-  steps and its own line in the report (`flag(input: .spacebar)`). Several enums run
+  steps and its own line in the report (`toggle_flag(input: .spacebar)`). Several enums run
   in every combination. It's for saying the same thing about several ways of doing it.
 - **A `string`, `nat` or `bool`: a random value for each step.** It's for saying
   something about any value, e.g. what a user types:
@@ -419,16 +415,16 @@ doesn't come from the page, so the runner supplies it.
   - A generated value is rarely one that's on the page. To act on something that's
     there, read it with a `some(...)`.
 - The rest of `where` filters inputs too. If no value passes, the behaviour can't happen yet.
-- A caller passes it like any other argument: `flag(x, y, input: .mouse)`, or
-  `flag(x, y, input)` to pass on its own.
+- A caller passes it like any other argument: `toggle_flag(x, y, state, input: .mouse)`,
+  or `toggle_flag(x, y, state, input)` to pass on its own.
 - An invariant can't have inputs.
 
 ### Calling a behaviour
 
-`flag(x, y)` runs a behaviour with the caller's values.
+`toggle_flag(x, y, state, input)` runs a behaviour with the caller's values.
 
 - The arguments follow the same rules as a pattern's, except that `_` isn't
-  allowed: `flag(x, y)`, `flag(x: x1, y: y1)`.
+  allowed: `toggle_flag(x: x1, y: y1, state, input: .mouse)`.
 - The called behaviour's `where` is checked against them. If it doesn't hold:
   - **before any action in the step**, the step can't happen, including every
     parent: the values were just a bad pick. The walk tries another.
@@ -437,9 +433,11 @@ doesn't come from the page, so the runner supplies it.
 - If a behaviour *starts* by calling another with its own values, that
   behaviour's `where` is part of its own, so it only picks values the other one
   accepts.
-- Don't write a cascade as a recursive call. Use a `for` over the page: "for
-  every open cell X, if P then Q" covers the whole chain, because each opened
-  cell is checked too. It stops where P is false.
+- Don't write a cascade as a recursive call. It holds in every state, so write it
+  as an invariant over the page: "every open cell with no mines around it has no
+  `init` cells around it" covers the whole chain, because each opened cell is
+  checked too. It stops where there are mines around. If a rule only holds right
+  after one action, use a `for` over the page in that behaviour instead.
 
 ## Statements
 
@@ -661,10 +659,9 @@ to build a state for it: the walks get there. `examples/tickets.spec` is written
   (`✓ move ×89`), so something rare stands out. A behaviour with enum [inputs](#inputs)
   gets the worst of its cases.
 - `failed` shows the spec line, the values of each behaviour, `for`, `within` and invariant it
-  was in (`in expand with {...}`), any JS errors in the app, and a note if its script looked
+  was in (`in toggle_flag with {...}`), any JS errors in the app, and a note if its script looked
   for `:hover`. The same failure is shown once, however many walks ran into it.
-- Under it are the steps of the shrunk walk, as calls: `move(title: "title 1", from: .todo,
-  to: .done)`. The last one fails. Then the command that runs that walk again, with its
+- Under it are the steps of the shrunk walk, as calls: `move(title: "title 1", to: .done)`. The last one fails. Then the command that runs that walk again, with its
   seed: it fails, and shrinks, the same way. Run it after a fix.
 - An invariant that breaks fails the behaviour that was running too. One broken on page
   load only fails itself.
