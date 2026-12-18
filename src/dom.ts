@@ -24,12 +24,53 @@ export function findAll(root: ParentNode, node: PNode): Values[] {
   return [...new Map(found.map((values) => [JSON.stringify(values), values])).values()]
 }
 
-// CSS does the first pass, because it's fast: tags, exact strings, and which attributes are there
-const candidates = (root: ParentNode, node: PNode) => [...root.querySelectorAll(selector(node))]
+// The first pass. CSS finds the tags and which attributes are there, because it's fast. The exact values (a string,
+// or a number, which can be written "3" or "3.0") are looked up in an index of what CSS found, by those values: one
+// search of the page answers every `cell(x, y, _, _)`, whatever `x` and `y` are, until the page changes.
+function candidates(root: ParentNode, node: PNode): Element[] {
+  const shape = selector(node)
+  const exact = node.attrs.filter((a): a is [string, string | number] => typeof a[1] === 'string' || typeof a[1] === 'number')
+  if (!exact.length) return [...root.querySelectorAll(shape)]
+  // the key of the values an element has, as the pattern reads them: a number from a number, a string as it is
+  const key = (read: (name: string, v: string | number) => unknown) => JSON.stringify(exact.map(([name, v]) => read(name, v)))
+  const indexes = indexesIn(root)
+  const id = `${shape} ${key((name, v) => [name, typeof v])}`
+  let index = indexes.get(id)
+  if (!index) {
+    index = new Map()
+    for (const el of root.querySelectorAll(shape)) {
+      const k = key((name, v) => (typeof v === 'number' ? number(el.getAttribute(name)!) : el.getAttribute(name)))
+      const same = index.get(k)
+      if (same) same.push(el)
+      else index.set(k, [el])
+    }
+    indexes.set(id, index)
+  }
+  return index.get(key((_, v) => v)) ?? []
+}
+
 function selector({ tags, attrs }: PNode): string {
   const tag = tags.map((tag) => `:is(${CSS.escape(tag)})`) // two different ones match nothing
-  const attr = attrs.map(([name, v]) => `[${CSS.escape(name)}${typeof v === 'string' ? `="${CSS.escape(v)}"` : ''}]`)
+  const attr = attrs.map(([name]) => `[${CSS.escape(name)}]`)
   return [...tag, ...attr].join('') || '*'
+}
+
+/** For each page: what's indexed in it, for each root, and what tells when the page changes. */
+const pages = new WeakMap<Document, { changes: MutationObserver; roots: Map<ParentNode, Map<string, Map<string, Element[]>>> }>()
+
+/** The indexes in `root`, as the page is now. Any change to the page forgets them all: it's checked each time, because nothing waits for the observer. */
+function indexesIn(root: ParentNode): Map<string, Map<string, Element[]>> {
+  const doc = (root as Node).ownerDocument ?? (root as Document)
+  let page = pages.get(doc)
+  if (!page) {
+    const changes = new doc.defaultView!.MutationObserver(() => {})
+    changes.observe(doc, { subtree: true, childList: true, attributes: true, characterData: true })
+    pages.set(doc, (page = { changes, roots: new Map() }))
+  }
+  if (page.changes.takeRecords().length) page.roots.clear()
+  let indexes = page.roots.get(root)
+  if (!indexes) page.roots.set(root, (indexes = new Map()))
+  return indexes
 }
 
 /** Every way an element found by `selector(node)` matches `node`, as values added to `known`. */
