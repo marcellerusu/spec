@@ -15,8 +15,8 @@ export type App = {
   close(): void
 }
 
-/** A fresh copy of the app. */
-export function open(html: string): App {
+/** A fresh copy of the app. With `random`, the app's `Math.random` is it, so a seed repeats what the app chooses. */
+export function open(html: string, random?: () => number): App {
   localStorage.clear()
   sessionStorage.clear()
   const frame = document.createElement('iframe')
@@ -27,6 +27,7 @@ export function open(html: string): App {
   const app: App = { doc, errors: [], over: [], readsHover: false, close: () => frame.remove() }
   doc.open()
   win.addEventListener('error', (e) => app.errors.push(e.message))
+  if (random) win.Math.random = random
   noticeHover(win, () => (app.readsHover = true))
   doc.write(html) // runs the app's scripts
   doc.close()

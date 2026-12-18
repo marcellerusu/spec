@@ -43,47 +43,25 @@ invariant filter_decides_whats_hidden(kind: Filter)
   }
 }
 
-behaviour add_item(text: string) {
+behaviour add_item(text: string)
+  where none(item(desc: text, _, _))
+{
   type text textbox()
   keypress .enter
-  assert some(item(desc: text, _, hidden: false))
+  assert some(item(desc: text, checked: false, _))
 }
 
-behaviour check_item(desc: string)
-  where some(item(desc, checked: false, hidden: false))
+behaviour toggle_item(desc: string, checked: bool)
+  where some(item(desc, checked, hidden: false))
 {
   click item(desc, _, _)
-  assert some(item(desc, checked: true, _))
-}
-
-behaviour check_new_item(text: string) {
-  add_item(text)
-  check_item(desc: text)
-}
-
-behaviour check_item_under_todo(text: string) {
-  add_item(text)
-  click filter(kind: .todo, _)
-  check_item(desc: text)
-  assert some(item(desc: text, checked: true, hidden: true))
-}
-
-behaviour uncheck_item_under_done(text: string) {
-  check_new_item(text)
-  click filter(kind: .done, _)
-  click item(desc: text, _, _)
-  assert some(item(desc: text, checked: false, hidden: true))
+  assert none(item(desc, checked, _))
+  assert some(item(desc, _, _))
 }
 
 behaviour apply_filter(kind: Filter) {
+  pick item(desc, checked, _) in all(item(_, _, _))
   click filter(kind, _)
   assert some(filter(kind, active: true))
-}
-
-behaviour switch_filter(from: Filter, to: Filter) {
-  check_new_item(text: "done")
-  add_item(text: "todo")
-  apply_filter(kind: from)
-  apply_filter(kind: to)
-  assert len(item(_, _, _)) == 2
+  assert some(item(desc, checked, _))
 }

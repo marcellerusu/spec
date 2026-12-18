@@ -132,6 +132,8 @@ behaviour play_game(x: nat, y: nat, input: Input)
   pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
     where some(around(x: i, y: j, _, mine: true))
       and some(around(x: i, y: j, state: .init, mine: false))
+      and len(around(x: i, y: j, state: .flagged, _))
+       == len(around(x: i, y: j, _, mine: true))
 
   chord(x: i, y: j, input)
 }

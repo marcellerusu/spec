@@ -18,11 +18,14 @@ let runner: Awaited<ReturnType<typeof openRunner>>
 before(async () => void (runner = await openRunner()))
 after(() => runner.close())
 
-const run = (page: string, spec: string, runs = 1) => runner.run(HEADER + spec, 'a.spec', `<!doctype html><body>${page}</body>`, runs)
+const seed = () => Math.floor(Math.random() * 2 ** 31)
+/** `walks` walks of one step each: one behaviour from a fresh app, one that hasn't run yet first. Not shrunk, so a failure has the values it had. */
+const run = async (page: string, spec: string, walks = 1) =>
+  (await runner.run(HEADER + spec, 'a.spec', `<!doctype html><body>${page}</body>`, { walks, steps: 1, seed: seed(), shrink: false })).results
 
 /** The conditions that don't hold on the page. */
 async function wrong(page: string, conds: string[]) {
-  const results = await run(page, conds.map((cond, i) => `behaviour b${i}() { assert ${cond} }`).join('\n'))
+  const results = await run(page, conds.map((cond, i) => `behaviour b${i}() { assert ${cond} }`).join('\n'), conds.length)
   return conds.filter((_, i) => !results[i].passed)
 }
 async function holds(page: string, { yes = [], no = [] }: { yes?: string[]; no?: string[] }) {
@@ -35,13 +38,13 @@ async function reads(page: string, params: string, pattern: string) {
   return [...new Set(r.failures.map((f) => JSON.stringify(f.steps[0].values)))].sort().map((s) => JSON.parse(s))
 }
 
-/** Checks that a spec with one behaviour always passes, is always skipped, or always fails with a message. */
-async function expect(outcome: 'pass' | 'skip' | RegExp, page: string, spec: string, runs = 10) {
-  const r = (await run(page, spec, runs)).at(-1)!
-  if (outcome === 'pass') assert.deepEqual([r.failures, r.skipped, r.passed > 0], [[], 0, true], spec)
-  else if (outcome === 'skip') assert.deepEqual([r.failures, r.skipped], [[], runs], spec)
+/** Checks that the last behaviour in a spec always passes, never can happen, or always fails with a message. */
+async function expect(outcome: 'pass' | 'never' | RegExp, page: string, spec: string, walks = 10) {
+  const r = (await run(page, spec, walks)).at(-1)!
+  if (outcome === 'pass') assert.deepEqual([r.failures, r.passed > 0], [[], true], spec)
+  else if (outcome === 'never') assert.deepEqual([r.failures, r.passed], [[], 0], spec)
   else {
-    assert.equal(r.failures.length, runs, spec)
+    assert.deepEqual([r.failures.length > 0, r.passed], [true, 0], spec)
     for (const f of r.failures) assert.match(f.message, outcome)
   }
   return r
@@ -172,7 +175,7 @@ describe('conditions', () => {
       `{ pick cell(x: a, _, _, _) in all(cell(_, _, _, _)) where none(cell(x: a - 1, y, _, _)) }`,
     ])
       await expect(/`x` is a nat, got -1/, page, b(body))
-    await expect('skip', page, b(`and some(cell(x, y, state: .open, _)) and none(cell(x: x - 1, y, _, _)) {}`))
+    await expect('never', page, b(`and some(cell(x, y, state: .open, _)) and none(cell(x: x - 1, y, _, _)) {}`))
     await expect('pass', page + cell(1, 0, 'open', 'false'), b(`{ assert none(cell(x: x + 5, y, _, _)) }`))
   })
 })
@@ -181,8 +184,8 @@ describe('behaviours', () => {
   test('only start with values the whole where allows', async () => {
     const page = cell(0, 0, 'init', 'true') + cell(1, 0, 'init', 'false') + cell(5, 5, 'init', 'false')
     await expect('pass', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init, _)) and none(around(x, y, _, mine: true)) { assert x == 5 and y == 5 }`)
-    await expect('skip', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {}`)
-    await expect('skip', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) and x == 9 {}`)
+    await expect('never', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {}`)
+    await expect('never', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) and x == 9 {}`)
   })
 
   const OPENED = `behaviour opened(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {}`
@@ -194,9 +197,9 @@ describe('behaviours', () => {
     await expect('pass', page, `${OPENED} enum I { a } behaviour b(x: nat, y: nat, i: I) where some(cell(x, y, _, _)) { match i { .a { opened(x, y) } } assert x == 1 }`)
   })
 
-  test('a call whose where does not hold skips the run before any action, and fails it after one', async () => {
+  test(`a call whose where does not hold: before any action the step can't happen, and after one it fails`, async () => {
     const page = cell(0, 0, 'init', 'false')
-    await expect('skip', page, `${OPENED} behaviour b${ANY} { assert 1 == 1 opened(x, y) }`)
+    await expect('never', page, `${OPENED} behaviour b${ANY} { assert 1 == 1 opened(x, y) }`)
     await expect(/the `where` of opened doesn't hold/, page, `${OPENED} behaviour b${ANY} { click cell(x, y, _, _) opened(x, y) }`)
   })
 
@@ -213,12 +216,13 @@ describe('behaviours', () => {
     const page = cell(1, 0, 'open', 'true') + cell(5, 5, 'open', 'false') + cell(0, 0, 'open', 'false')
     const pick = `pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _)) where none(around(x: i, y: j, _, mine: true))`
     await expect('pass', page, `behaviour b() { ${pick} assert i == 5 and j == 5 }`)
-    await expect('skip', cell(0, 0, 'init', 'false'), `behaviour b() { ${pick} }`)
+    await expect('never', cell(0, 0, 'init', 'false'), `behaviour b() { ${pick} }`)
   })
 
   test('every combination of enum inputs is run, and other inputs are generated', async () => {
-    const results = await run(`<p data-x="7">`, `enum I { a, b } behaviour t(x: nat, i: I, s: string, n: nat, on: bool) where some(<p data-x={x} />) { assert 1 == 2 }`, 20)
-    assert.deepEqual(results.map((r) => [r.name, r.failures.length]), [['t(i: .a)', 20], ['t(i: .b)', 20]])
+    const results = await run(`<p data-x="7">`, `enum I { a, b } behaviour t(x: nat, i: I, s: string, n: nat, on: bool) where some(<p data-x={x} />) { assert 1 == 2 }`, 40)
+    assert.deepEqual(results.map((r) => [r.name, r.failures.length > 0]), [['t(i: .a)', true], ['t(i: .b)', true]])
+    assert.equal(results[0].failures.length + results[1].failures.length, 40)
     const { x, i, s, n, on } = results[1].failures[0].steps[0].values
     assert.deepEqual([x, i, typeof s, typeof n, typeof on], [7, 'b', 'string', 'number', 'boolean'])
     assert.ok(new Set(results[1].failures.map((f) => f.steps[0].values.s)).size > 10)
@@ -249,8 +253,13 @@ describe('behaviours', () => {
     }`))
 
   test('count as passed each time they get to the end, also when called', async () => {
-    const results = await run(`<p>`, `behaviour never() where some(<nope />) {} behaviour called() {} behaviour caller() { called() }`, 2)
-    assert.deepEqual(results.map((r) => [r.name, r.passed, r.skipped]), [['never', 0, 2], ['called', 4, 0], ['caller', 2, 0]])
+    const [never, called, caller] = await run(`<p>`, `behaviour never() where some(<nope />) {} behaviour called() {} behaviour caller() { called() }`, 4)
+    assert.deepEqual([never.passed, called.passed, caller.passed > 0], [0, 4, true])
+  })
+
+  test('consecutive walks start with every case in turn', async () => {
+    const results = await run(`<p>`, `enum E { a, b, c, d, e } behaviour b(e: E) {} behaviour other() {}`, 6)
+    assert.deepEqual(results.map((r) => r.passed), [1, 1, 1, 1, 1, 1])
   })
 
   test('a failure says where it was, and with which values', async () => {
@@ -264,6 +273,13 @@ behaviour c() {
     assert.deepEqual(r.failures[0].steps, [{ name: 'c', values: {} }, { name: 'for cell(x, y, _, _) in all(cell(_, _, _, _))', values: { x: 3, y: 4 } }])
   })
 })
+
+/** Checks that the first invariant in a spec fails on page load, which no behaviour did. */
+async function failsOnLoad(page: string, spec: string) {
+  const [i, ...rest] = await run(page, spec, 5)
+  assert.deepEqual([i.failures.length, rest.flatMap((r) => r.failures)], [5, []], spec)
+  for (const f of i.failures) assert.match(f.steps[0].name, /, on page load$/)
+}
 
 describe('within', () => {
   const HIT = `<script>onclick = (e) => (e.target.dataset.hit = '')</script>`
@@ -319,13 +335,13 @@ describe('within', () => {
     const three = (n: number) => `behaviour b() { within <any id="b" /> { click <i /> assert len(<b />) == 2 } }
       invariant i() where some(<any id="a" />) { assert len(<b />) == ${n} }`
     await expect('pass', page, three(3))
-    await expect(/^assert failed$/, page, three(2))
+    await failsOnLoad(page, three(2))
   })
 
   test('works in an invariant', async () => {
     const inv = `behaviour b() {} invariant i(id: string) where some(<div id={id} />) { within <div id={id} /> { assert len(<b />) == 1 } }`
     await expect('pass', `<div id="a"><b></b></div><div id="b"><b></b></div>`, inv)
-    await expect(/^assert failed$/, page, inv)
+    await failsOnLoad(page, inv)
   })
 })
 
@@ -487,6 +503,80 @@ describe('actions', () => {
     assert.match(r.failures[0].errors[0], /oops/)
   })
 
-  test('every run starts from a fresh app', async () =>
+  test('every walk starts from a fresh app', async () =>
     void await expect('pass', button(`localStorage.n = window.n = 1`) + `<script>if (localStorage.n || window.n) document.body.dataset.stale = ''</script>`, `behaviour b() { assert none(<body data-stale />) click <button /> }`))
+})
+
+describe('walks', () => {
+  const walk = (page: string, spec: string, walks = 20, steps = 20, s = seed()) =>
+    runner.run(spec, 'a.spec', `<!doctype html><body>${page}</body>`, { walks, steps, seed: s })
+
+  // a list that a button adds to. Clicking an item is meant to do nothing, but with 3 or more it removes the item
+  const LIST = `<input><button onclick="const li = document.createElement('li'); li.textContent = document.querySelector('input').value; li.onclick = () => document.querySelectorAll('li').length >= 3 && li.remove(); document.querySelector('ul').append(li)">add</button><ul></ul>`
+  const ADD = `behaviour add(s: string) {
+    type s <input />
+    click <button>add</button>
+    assert some(<li>{s}</li>)
+  }`
+  const CLICK_ITEM = `behaviour click_item(s: string) where some(<li>{s}</li>) and len(<li>{s}</li>) == 1 {
+    click <li>{s}</li>
+    assert some(<li>{s}</li>)
+  }`
+
+  test('walks reach what a fresh page never has', async () => {
+    const { results, steps } = await walk(`<ul></ul>` + LIST.replace(/>= 3/, '> 99'), ADD + CLICK_ITEM, 5, 10)
+    assert.deepEqual(results.map((r) => [r.name, r.failures.length, r.passed > 0]), [['add', 0, true], ['click_item', 0, true]])
+    assert.equal(steps, 50)
+  })
+
+  test('a walk tries every case it can before it repeats one', async () => {
+    const { results } = await walk(`<p>`, `enum E { a, b, c } behaviour b(e: E) {} behaviour other() {}`, 1, 4)
+    assert.deepEqual(results.map((r) => r.passed), [1, 1, 1, 1])
+  })
+
+  test('a failure is shrunk to the fewest steps, with short names, and a step that cannot happen any more goes too', async () => {
+    const { results } = await walk(LIST, ADD + CLICK_ITEM)
+    const { failures } = results[1]
+    for (const f of failures) assert.match(f.walk.calls[0], /^add\(s: "s 1"\)$/)
+    // the first walk to find it drops steps, the others only get short names
+    const shrunk = failures[0].walk
+    assert.equal(shrunk.calls.length, 4)
+    assert.deepEqual(shrunk.calls.slice(0, 3), ['add(s: "s 1")', 'add(s: "s 2")', 'add(s: "s 3")'])
+    assert.match(shrunk.calls[3], /^click_item\(s: "s [123]"\)$/)
+    assert.ok(shrunk.from >= 4)
+  })
+
+  test(`a walk's seed runs it again, and shrinks it the same way`, async () => {
+    const failures = async (walks: number, seed: number) => (await walk(LIST, ADD + CLICK_ITEM, walks, 20, seed))[`results`][1].failures
+    const [first] = await failures(20, 7)
+    assert.deepEqual(await failures(20, 7), await failures(20, 7))
+    const [again] = await failures(1, first.walk!.seed)
+    assert.deepEqual(again, first)
+  })
+
+  test('any walk runs again from its seed alone, whatever walks came before it', async () => {
+    const html = `<!doctype html><body>${LIST}</body>`
+    const walks = (n: number, s: number) => runner.run(ADD + CLICK_ITEM, 'a.spec', html, { walks: n, steps: 20, seed: s, shrink: false })
+    const later = (await walks(20, 7)).results[1].failures.filter((f) => f.walk.seed !== 7)
+    assert.ok(later.length > 5)
+    for (const f of later) assert.deepEqual((await walks(1, f.walk.seed)).results[1].failures, [f])
+  })
+
+  test(`the seed is the app's Math.random too`, async () => {
+    const page = `<p></p><script>document.querySelector('p').textContent = String(Math.random())</script>`
+    const spec = `behaviour b(s: string) where some(<p>{s}</p>) { assert none(<p>{s}</p>) }`
+    const shown = async (seed: number) => (await walk(page, spec, 1, 1, seed)).results[0].failures[0].steps[0].values.s
+    assert.equal(await shown(1), await shown(1))
+    assert.notEqual(await shown(1), await shown(2))
+  })
+
+  test('a walk ends when nothing can happen', async () => {
+    const { results, steps } = await walk(`<p>`, `behaviour b() where some(<b />) {}`, 3, 10)
+    assert.deepEqual([results[0].passed, steps], [0, 0])
+  })
+
+  test('a pick that finds nothing before any action means the step cannot happen', async () => {
+    const { results } = await walk(`<p>`, `pattern bold(s: string) is <b>{s}</b> behaviour b() { pick bold(s) in all(bold(_)) click <p /> } behaviour c() { click <p /> }`, 3, 5)
+    assert.deepEqual(results.map((r) => [r.name, r.passed, r.failures.length]), [['b', 0, 0], ['c', 15, 0]])
+  })
 })

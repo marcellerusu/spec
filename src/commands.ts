@@ -1,7 +1,7 @@
 // What a spec compiles to: plain data, with nothing about how it's run.
 
 import fc from 'fast-check'
-import type { PNode } from './pattern.ts'
+import type { Kind, PNode } from './pattern.ts'
 
 export type Where = { file: string; line: number; code: string }
 
@@ -67,13 +67,15 @@ export const GENERATORS = {
 
 export type Generated = { name: string; type: keyof typeof GENERATORS }
 
-/** Random values for `params`. With `words`, a `rawstring` gets what a `string` does. */
-export const generate = (params: Generated[], words = false): Values =>
-  Object.fromEntries(params.map(({ name, type }) => [name, fc.sample<unknown>(GENERATORS[words && type === 'rawstring' ? 'string' : type], 1)[0]]))
+/** Random values for `params`, from `random`, so a seed repeats them. */
+export const generate = (params: Generated[], random: () => number): Values =>
+  Object.fromEntries(params.map(({ name, type }) => [name, fc.sample<unknown>(GENERATORS[type], { seed: Math.floor(random() * 2 ** 32) | 0, numRuns: 1 })[0]]))
 
 export type Behaviour = {
   kind: 'behaviour'
   name: string
+  /** its parameters in order, to write a call to it */
+  params: { name: string; kind: Kind }[]
   /** lists the candidates on the page: its variables are the behaviour's values */
   node: PNode
   /** every combination of its enum inputs (one empty combination if it has none) */

@@ -9,8 +9,8 @@ A `.spec` file describes what a web app does. The runner checks it against the r
 
 1. List the app's states and what the user can do.
 2. Write a `pattern` for each kind of element. All state has to be in the DOM, as attributes or text. Prefer roles and ARIA (`aria-checked`) over `data-*`.
-3. Write a `behaviour` for each action: act, then `assert` what changed.
-4. Write an `invariant` for what holds in every state.
+3. Write a `behaviour` for each thing the user can do: a `where` for when it can happen, the actions, then `assert` what changed. Not scenarios: the runner's walks put behaviours together and reach every state. A behaviour has to hold in any state where its `where` does, not only on a fresh page.
+4. Write an `invariant` for what holds in every state. To check that a behaviour leaves something else alone, `pick` it before acting and `assert` it's still there after.
 5. Run it. If there's no app yet, build one.
 
 Only specify what matters: the app is free to choose the rest. There are no comments.
@@ -28,17 +28,17 @@ Only specify what matters: the app is free to choose the rest. There are no comm
 From the repo root:
 
 ```
-npx tsx src/cli.ts app.spec app.html --runs 3
+npx tsx src/cli.ts app.spec app.html --walks 5
 ```
 
-Use `--runs 3` while iterating, and leave it out (20 runs) for the final check. Values are picked at random, so a few passing runs can miss a bug.
+Each walk starts from a fresh page and runs up to 20 behaviours (`--steps N`), one after another, each picked at random from those whose `where` holds. Use `--walks 5` while iterating, and leave it out (20 walks) for the final check. Everything is random, so a few passing walks can miss a bug.
 
 - Exit code 0: everything passed. 2: wrong usage or a compile error (`file:line`). 1: something failed or was never checked, or the runner crashed (e.g. no such app file).
-- Each invariant and behaviour gets one line: `✓` passed, `✗` failed, `?` never checked.
-- `failed` shows each different failure once: the spec line, and the values each behaviour had.
-- `never checked` lists what no run checked: a behaviour (or one enum case of it) whose runs were all skipped, or an invariant whose `where` never matched. It counts as a failure.
+- Each invariant and behaviour gets one line: `✓` passed, `✗` failed, `?` never checked, and how often it ran (`×89`).
+- `failed` shows each different failure once: the spec line, and the values each behaviour had. Under it are the steps that led there, shrunk to the fewest, as calls, the last one failing. Then a `rerun:` command with the walk's seed: run it after each fix, since it repeats that walk exactly, the app's `Math.random` included.
+- `never checked` lists what no walk checked: a behaviour (or one enum case of it) whose `where` never held, or an invariant whose `where` never matched. It counts as a failure.
 - `in some_invariant, after click`: an invariant broke, and that's the action that did it.
-- The last line is the total number of runs, without skipped ones.
+- The last line counts walks and steps, and has the seed.
 
 ## Example
 
@@ -63,22 +63,19 @@ behaviour apply_filter(kind: Filter) {
   assert some(filter(kind, active: true))
 }
 
-behaviour add_item(text: string) {
+behaviour add_item(text: string)
+  where none(item(desc: text, _))
+{
   type text <any role="textbox" />
   keypress .enter
-  assert some(item(desc: text, _))
+  assert some(item(desc: text, checked: false))
 }
 
-behaviour check_item(desc: string)
-  where some(item(desc, checked: false))
+behaviour toggle_item(desc: string, checked: bool)
+  where some(item(desc, checked))
 {
   click item(desc, _)
-  assert some(item(desc, checked: true))
-}
-
-behaviour check_new_item(text: string) {
-  add_item(text)
-  check_item(desc: text)
+  assert none(item(desc, checked))
 }
 ```
 
@@ -88,6 +85,7 @@ behaviour check_new_item(text: string) {
 - `click`, `hover` and `type` need exactly one match. So do both sides of `drag p to q`.
 - A pattern matches its outermost element, so `click <dialog><button /></dialog>` clicks the dialog. To act on something inside, use `within <dialog /> { click <button /> }`. The outer pattern has to keep matching until the block ends.
 - For "all", use `none` of the opposite, or `for ... in all(...)`.
+- `toggle_item` reads `checked` from the page, and `assert none(item(desc, checked))` says it flipped, whichever way it was.
 
 ## Mistakes the compiler doesn't catch
 
@@ -97,4 +95,4 @@ behaviour check_new_item(text: string) {
 - **A behaviour that acts and then calls itself** never finishes. Use a `for` over the page.
 - **A pattern nothing uses** isn't checked.
 - **Values don't update after an action.** `checked` is still what was read: match the page again.
-- **State that isn't there on page load** is never found, since every run reloads the page. Create it first by calling another behaviour, as `check_new_item` does.
+- **A behaviour that assumes a fresh page** fails in a walk, e.g. `assert len(item(_)) == 2` after adding two, or a fixed `"milk"` that an earlier step already added. Put what it needs in its `where`.

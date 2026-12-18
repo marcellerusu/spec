@@ -329,6 +329,7 @@ class Compiler {
     return {
       kind: 'behaviour',
       name: d.name,
+      params: d.params.map((p) => ({ name: p.name, kind: this.kind(p).kind })),
       node,
       cases,
       generated,

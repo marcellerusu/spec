@@ -99,7 +99,7 @@ value that doesn't convert doesn't match.
 - `nat`: a non-negative integer. `"-1"`, `"1.5"` and `"abc"` all fail to convert.
   Intentional, not `num`.
   - A number computed in the spec is checked **when the spec runs**:
-    `cell(x: x - 1, y, _, _)` is fine until `x` is 0, and then the run fails
+    `cell(x: x - 1, y, _, _)` is fine until `x` is 0, and then the walk fails
     with a type error. In a `where`, that happens if any candidate gets there.
   - Only arguments are checked. `x - 1` in an attribute (as in `around`) can
     be negative, and just doesn't match.
@@ -111,7 +111,7 @@ value that doesn't convert doesn't match.
   - It can be [typed](#type).
   - If the possible values are known, prefer an enum: its cases are checked.
   - `rawstring` is a `string` whose generated [inputs](#inputs) are random printable ASCII
-    instead of words, except in the first run. It can find an app that doesn't escape its HTML.
+    instead of words. It can find an app that doesn't escape its HTML.
 - `enum`: see below.
 
 ### Enums
@@ -199,7 +199,7 @@ doesn't have to be repeated in an attribute.
 - It works for every type: `<any role="status">{count}</any>` reads a `nat`. Text
   that doesn't convert doesn't match.
 - **Make sure reading has one answer.** In `<li><b>milk</b><button>x</button></li>`,
-  `<li><any>{desc}</any></li>` could read `milk` or `x`, and a run gets either. Say which
+  `<li><any>{desc}</any></li>` could read `milk` or `x`, and a step gets either. Say which
   element is meant: `<li><b>{desc}</b></li>`.
 - Only elements are read: `<li><any>{desc}</any></li>` doesn't see the `milk` in
   `<li>milk <button>x</button></li>`. It needs an element of its own.
@@ -337,7 +337,7 @@ a behaviour's values come from, and the names in a `for` or `pick`.
     arithmetic: `x == y + 1`) or two values of the same enum. Anything else is an error.
   - `.open` gets its enum from the other side: `state != .open`.
   - Only values can be compared, not patterns, ranges or `_`.
-  - It's about the values a run already has. It doesn't read the page again, so after
+  - It's about the values a step already has. It doesn't read the page again, so after
     an action, `checked` is still what it was when it was read.
 - `cond and cond`.
 
@@ -360,15 +360,14 @@ the runner ([inputs](#inputs)).
 
 ### Values from the page
 
-When the runner starts a behaviour, it finds the values itself:
+When the runner starts a behaviour as a step of a [walk](#running), it finds the values itself:
 
 1. It lists every candidate on the page, and adds a value for each
    [input](#inputs).
 2. It checks `where` for each one.
 3. It picks **one at random** from those that pass.
 
-If no candidate passes, the run is skipped, and the skip says which `where`
-clause failed most often.
+If no candidate passes, the behaviour can't happen yet, and the walk tries another.
 
 **Where candidates come from:** a `some(...)` in the `where` whose pattern puts
 every parameter (except [inputs](#inputs)) straight into an attribute or text, e.g.
@@ -399,9 +398,9 @@ A parameter that no `some(...)` in the `where` reads is an **input**: its value
 doesn't come from the page, so the runner supplies it.
 
 - **An enum: every case**, each as if it were its own behaviour, with its own
-  runs and its own line in the report (`flag(input: .spacebar)`). Several enums run
+  steps and its own line in the report (`flag(input: .spacebar)`). Several enums run
   in every combination. It's for saying the same thing about several ways of doing it.
-- **A `string`, `nat` or `bool`: a random value for each run.** It's for saying
+- **A `string`, `nat` or `bool`: a random value for each step.** It's for saying
   something about any value, e.g. what a user types:
 
   ```
@@ -415,10 +414,11 @@ doesn't come from the page, so the runner supplies it.
   - A `string` is a few lowercase words, like `mauris amet sapien`, so a failure is easy to
     read. It's never empty, with no spaces around it and never several in a row, so it can be
     found again as [text](#variables-as-text).
-  - The report shows the values a failed run had.
+  - The report shows the values a failed step had, renamed after the parameter (`"text 1"`)
+    if the failure doesn't depend on them.
   - A generated value is rarely one that's on the page. To act on something that's
     there, read it with a `some(...)`.
-- The rest of `where` filters inputs too. If no value passes, the run is skipped.
+- The rest of `where` filters inputs too. If no value passes, the behaviour can't happen yet.
 - A caller passes it like any other argument: `flag(x, y, input: .mouse)`, or
   `flag(x, y, input)` to pass on its own.
 - An invariant can't have inputs.
@@ -430,10 +430,10 @@ doesn't come from the page, so the runner supplies it.
 - The arguments follow the same rules as a pattern's, except that `_` isn't
   allowed: `flag(x, y)`, `flag(x: x1, y: y1)`.
 - The called behaviour's `where` is checked against them. If it doesn't hold:
-  - **before any action in the run**, the whole run is skipped, including every
-    parent: the values were just a bad pick.
-  - **after an action**, the run fails at the call. The spec led the page to a
-    state where the behaviour should apply, so skipping would hide a bug.
+  - **before any action in the step**, the step can't happen, including every
+    parent: the values were just a bad pick. The walk tries another.
+  - **after an action**, the walk fails at the call. The spec led the page to a
+    state where the behaviour should apply, so skipping it would hide a bug.
 - If a behaviour *starts* by calling another with its own values, that
   behaviour's `where` is part of its own, so it only picks values the other one
   accepts.
@@ -464,7 +464,7 @@ Actions are events sent by a script, not a real mouse and keyboard. Only what's
 described here happens.
 
 - `click`, `right click`, `hover`, `type` and both sides of `drag` need **exactly one** matching
-  element, and it has to be visible, or the run fails.
+  element, and it has to be visible, or the walk fails.
 - The invariants are checked after each action.
 
 **`hover p`** moves the mouse to the middle of the element, straight from where it was.
@@ -480,7 +480,7 @@ described here happens.
   look for `:hover` in its script. If one does look, a failure says so. What only CSS
   shows on `:hover` stays hidden, so it can't be clicked.
 
-**`click p`** focuses the element and clicks it. A disabled one fails the run. The browser
+**`click p`** focuses the element and clicks it. A disabled one fails the walk. The browser
 does what it does for any click, e.g. a submit button submits its form. There's no
 `mousedown`, `mouseup`, `pointerdown` or `pointerup`, and it isn't noticed if something covers
 the element.
@@ -492,9 +492,9 @@ the element.
 - It sends `dragstart`, then `dragenter` and `dragover` to `q`, then `drop`, then `dragend`.
   They share one `dataTransfer`, and happen in the middle of the element.
 - As in a browser, `q` only gets the `drop` if the app prevents the `dragover`. Otherwise it
-  gets a `dragleave`, and the run carries on: `assert` what dropping should do, or that it
+  gets a `dragleave`, and the step carries on: `assert` what dropping should do, or that it
   does nothing.
-- An app that prevents the `dragstart` fails the run.
+- An app that prevents the `dragstart` fails the walk.
 - There are no mouse or pointer events during the drag, so an app that follows those to drag can't be checked.
 - `q` can be where `p` already is.
 - It's one action: the invariants are checked after the drop, not during the drag.
@@ -544,7 +544,8 @@ pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
 - It reads like `for`, with the same rules for `d` and the list, but takes **one**
   match at random from those that pass its `where`.
 - Its names can be used until the end of the block it's in.
-- If nothing passes, the run is skipped, even after an action.
+- If nothing passes before the step's first action, the step can't happen, and the walk tries
+  another: a `pick` at the start is part of the `where`. After an action, the walk ends there.
 
 ### `match`
 
@@ -582,10 +583,10 @@ a pattern is what it matches. `within` is how to click the button in it.
 
 - Every pattern in the block only matches elements **inside** the one matching `p`, at any
   depth: in actions, conditions and `all(...)`. The element itself isn't inside.
-- `p` needs **exactly one** match, or the run fails.
+- `p` needs **exactly one** match, or the walk fails.
 - **`p` is matched again for each statement**, so the app can redraw the element. It has to keep
   matching until the end of the block: `within item(desc, checked: false)` stops matching once
-  the item is checked. If it doesn't match, the run fails, so `none(...)` never passes just
+  the item is checked. If it doesn't match, the walk fails, so `none(...)` never passes just
   because the element is gone.
 - What's about the element itself goes after the block: `assert none(<dialog open />)` in the
   block above would look for a dialog in the dialog.
@@ -614,8 +615,8 @@ invariant cells_are_unique(x: nat, y: nat)
 - It only sees the page as it is now, so it can't compare before and after.
 - Use one for what has to hold in every state (e.g. cells are unique). It's
   stricter than an `assert` in a behaviour: it removes freedom from the app in
-  every state a run can reach.
-- A failure fails the run. The report says which invariant it was, and which action broke
+  every state a walk can reach.
+- A failure fails the walk. The report says which invariant it was, and which action broke
   it, or that it was already broken on page load.
 
 ## Names
@@ -644,29 +645,55 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 
 ## Running
 
-`npx tsx src/cli.ts app.spec app.html [--runs N]`
+`npx tsx src/cli.ts app.spec app.html [--walks N] [--steps N] [--seed N]`
 
-- Every behaviour in the spec file (and every case of its enum [inputs](#inputs)) runs
-  against the app, 20 times by default.
-- **Each run starts from a fresh copy of the app**, with empty storage. To reach later
-  states, a behaviour calls others and uses `pick`, as `play_game` in
-  `examples/minesweeper.spec` does.
+The runner takes **walks**: each opens a fresh copy of the app, with empty storage, then runs
+up to `--steps` behaviours (20 by default), one after another. There are 20 walks by
+default. So a behaviour only says when it can happen and what it changes, and nothing has
+to build a state for it: the walks get there. `examples/tickets.spec` is written this way.
+
+- Each step is a behaviour picked at random, then one of its enum cases, with [values from
+  the page](#values-from-the-page). Only one whose `where` holds can be picked. A case that
+  hasn't run in the walk yet goes first, so a walk tries each one it can before it repeats
+  one. Walk `w` starts by trying case `(seed + w) mod n`, so consecutive walks start with
+  every case in turn.
+- A behaviour has to hold **in every state where its `where` does**, not just on a fresh
+  page: `assert len(item(_, _, _)) == 2` after adding two items assumes the list was empty.
+- A walk ends after its last step, when no behaviour can happen, or when a `pick` finds
+  nothing after an action.
+- The invariants are checked on page load and after every action.
+- **A failure is shrunk.** The first walk to find it is replayed without one of its steps,
+  as long as it still fails on the same line with the same message, until no step can go.
+  A step that can't happen any more goes too: without the step that made a card, the steps
+  that used it. Then, in every walk that found it, each generated string is renamed after
+  its parameter (`"title 1"`), if it still fails. A replayed `pick` takes what it took
+  before, if that's still there.
+- **A walk depends only on its seed**: which behaviour is next, its values, what each `pick`
+  takes, and the app's own `Math.random` all come from it. Walk `w` gets `seed + w`, so one
+  walk runs again, and shrinks the same way, on its own. The seed is new each time, unless
+  `--seed` gives one.
 - The app is one HTML file that's ready as soon as it's parsed.
 - An app that never finishes handling an event hangs the runner.
 
 ### The report
 
-- Each invariant and each behaviour gets one line: `✓` passed, `✗` failed, `?` never checked.
-  A behaviour with enum [inputs](#inputs) gets the worst of its cases.
+- Each invariant and each behaviour gets one line: `✓` passed, `✗` failed, `?` never checked,
+  and how often it held or got to its end, also when another behaviour called it
+  (`✓ move ×89`), so something rare stands out. A behaviour with enum [inputs](#inputs)
+  gets the worst of its cases.
 - `failed` shows the spec line, the values of each behaviour, `for`, `pick`, `within` and invariant it
   was in (`in expand with {...}`), any JS errors in the app, and a note if its script looked
-  for `:hover`. The same failure is shown once, however many behaviours ran into it.
-- An invariant that breaks fails the behaviour that was running too.
+  for `:hover`. The same failure is shown once, however many walks ran into it.
+- Under it are the steps of the shrunk walk, as calls: `move(title: "title 1", from: .todo,
+  to: .done)`. The last one fails. Then the command that runs that walk again, with its
+  seed: it fails, and shrinks, the same way. Run it after a fix.
+- An invariant that breaks fails the behaviour that was running too. One broken on page
+  load only fails itself.
 - `never checked` lists every `?`, with the enum case: `chord(input: .spacebar)`. For a behaviour,
-  every run was skipped, and no other behaviour got to its end by calling it. For an
-  invariant, nothing on any page matched its `where`. It counts as a failure: otherwise an
-  app with an empty page would pass.
-- The last line is how many runs there were in total, without the skipped ones.
+  its `where` never held when a walk could pick it, and no other behaviour got to its end by
+  calling it. For an invariant, nothing on any page matched its `where`. It counts as a
+  failure: otherwise an app with an empty page would pass.
+- The last line counts walks and steps, and has the seed.
 - Exit code 0: everything passed. 1: something failed, or was never checked. 2: wrong usage,
   or a mistake in the spec.
 
@@ -678,7 +705,7 @@ None of this is part of the language.
 |---|---|
 | `src/cli.ts` | Reads the files, prints the results. |
 | `src/browser.ts` | Opens a browser and loads the rest into an empty page. |
-| `src/run.ts` | Runs a spec: every behaviour, one command at a time. |
+| `src/run.ts` | Runs a spec: walks of behaviours, one command at a time, and shrinks a failure. |
 | `src/app.ts` | Opens the app in an iframe, and acts on it. |
 | `src/dom.ts` | Finds the elements that match a pattern, and reads their values. |
 | `src/lang/` | Compiles a spec into commands and patterns, which are plain data (`src/commands.ts`, `src/pattern.ts`). |
@@ -695,8 +722,11 @@ None of this is part of the language.
 
 - `:hover`, in CSS and in an app's script.
 - `drag` in apps that follow mouse or pointer events.
-- Failing a run when reading a text could give several answers.
-- Generated values that can be repeated from a seed, and simpler ones for a failure.
+- Failing a walk when reading a text could give several answers.
+- Seeding the app's other randomness: `Date.now()`, `crypto.getRandomValues`.
+- Comparing the page before and after an action (`old(...)`). Today a behaviour checks
+  that it leaves the rest alone with a `pick` before acting, which needs something else
+  to be there.
 - Other keys for `keypress` (letters, digits), and modifiers (ctrl, shift).
 - A "not" for conditions.
 - Candidates from several `some(...)` clauses: today one has to read every
