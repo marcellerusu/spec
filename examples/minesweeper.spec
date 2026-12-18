@@ -118,22 +118,3 @@ behaviour flag_then_unflag(x: nat, y: nat, input: Input)
   flag(x, y, input)
   unflag(x, y, input)
 }
-
-behaviour play_game(x: nat, y: nat, input: Input)
-  where some(cell(x, y, state: .init, mine: false))
-    and none(around(x, y, _, mine: true))
-{
-  expand(x, y)
-
-  for cell(x: mx, y: my, _, _) in all(cell(_, _, state: .init, mine: true)) {
-    flag(x: mx, y: my, input) 
-  }
-
-  pick cell(x: i, y: j, _, _) in all(cell(_, _, state: .open, _))
-    where some(around(x: i, y: j, _, mine: true))
-      and some(around(x: i, y: j, state: .init, mine: false))
-      and len(around(x: i, y: j, state: .flagged, _))
-       == len(around(x: i, y: j, _, mine: true))
-
-  chord(x: i, y: j, input)
-}
