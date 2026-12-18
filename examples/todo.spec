@@ -43,9 +43,7 @@ invariant filter_decides_whats_hidden(kind: Filter)
   }
 }
 
-behaviour add_item(text: string)
-  where none(item(desc: text, _, _))
-{
+behaviour add_item(text: string) {
   type text textbox()
   keypress .enter
   assert some(item(desc: text, checked: false, _))
@@ -60,8 +58,6 @@ behaviour toggle_item(desc: string, checked: bool)
 }
 
 behaviour apply_filter(kind: Filter) {
-  pick item(desc, checked, _) in all(item(_, _, _))
   click filter(kind, _)
   assert some(filter(kind, active: true))
-  assert some(item(desc, checked, _))
 }

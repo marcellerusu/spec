@@ -1,6 +1,6 @@
 ---
 name: spec
-description: Write and run `.spec` files, the language in this repo for describing a web app's behaviour and checking it against the real DOM. Use when writing or editing a `.spec` file, building an HTML app from one, or fixing an app that fails one.
+description: Write and run `.spec` files, the language in this repo for describing a web app's behaviour and checking it against the real DOM. Use when writing, editing, reviewing or simplifying a `.spec` file, building an HTML app from one, or fixing an app that fails one.
 ---
 
 A `.spec` file describes what a web app does. The runner checks it against the rendered page, in a real browser. `SPEC.md` defines the language: read the section you need before using something the example below doesn't show.
@@ -23,7 +23,20 @@ Write the simplest spec that's true, then tighten it through better invariants a
 - **A behaviour says one thing**: what the user does and what changes because of it. `move` drags a card and asserts it's in the new column. It doesn't recheck counts, other cards or other filters.
 - **A `where` is when the user can do it, not how to avoid trouble.** Don't add a `where` so the walk never reaches a state that would break an invariant, such as `where none(card(title, ...))` on `create`. If a walk breaks an invariant, the invariant caught a real problem.
 - **Don't `pick` something else just to check it's untouched.** A `pick` before the first action is part of the `where`, so the behaviour stops running in the simplest states. For example, `move` would never run with a single card on the board. Leave that check out, or make it an invariant.
+- **An action already checks its target.** `click`, `hover`, `type` and `drag` fail unless exactly one element matches, so `click option(assignee)` already says the option is there. Don't assert it first. Never stand in for it with a count like `len(option(_)) == len(filter(_, _))`, which passes with the wrong names anyway.
+- **One behaviour per finished action.** Opening the form, filling it in and submitting it is one behaviour, `create`, that asserts what the submit changed. Not `open_form` and `pick_assignee` as separate steps.
+- **One behaviour for both directions.** When an action flips something, read it from the page and assert it's gone: `toggle_item` with `assert none(item(desc, checked))`, not `check_item` and `uncheck_item`.
+- **No scenarios.** A behaviour that only calls other behaviours (`flag_then_unflag`), or plays out a fixed sequence (`play_game`, `move_one_of_two`), checks nothing new: the walks already combine behaviours, in more orders. It also slows the run down.
+- **Keep an interaction in one `within`.** If you close a `within` to do something and then open it again, the thing in between probably doesn't belong in the behaviour.
 - **Constrain later.** When a run shows a real gap, fix it by strengthening an invariant or sharpening a behaviour, not by adding guards.
+
+## Review a spec
+
+Once it passes, go through every `assert`, `where` and `pick` in each behaviour and ask: if I delete this, does the spec stop checking something an invariant or the next action doesn't already check? If not, delete it and rerun. Most specs get shorter and stronger this way.
+
+- A behaviour that runs much less often than the others (`×3` next to `×30`) usually has a `where` or `pick` that's too narrow.
+- A behaviour that takes much longer than the others is usually a scenario.
+- A rule you find yourself asserting in two behaviours is an invariant you haven't written yet.
 
 ## Build or fix an app
 
