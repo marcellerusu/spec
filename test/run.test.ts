@@ -80,7 +80,7 @@ describe('patterns', () => {
     const range = (r: string) => `some(<any data-x={${r}} />)`
     await holds(`<b data-x="4"></b>`, { yes: ['0..5', '0..=4', '4..5', '4..=4'].map(range), no: ['0..4', '0..=3', '5..9', '4..4', '9..0'].map(range) })
     await holds(`<b data-x="3.5"></b>`, { yes: ['0..4', '3.5..4'].map(range), no: ['0..=3'].map(range) })
-    await holds(`<b data-x="-1"></b>`, { yes: ['1 - 2..=1 + 1', '-1..0'].map(range), no: ['-1 + 1..2 * 2'].map(range) })
+    await holds(`<b data-x="-1"></b>`, { yes: ['(1 - 2)..=(1 + 1)', '-1..0'].map(range), no: ['(-1 + 1)..(2 * 2)'].map(range) })
   })
 
   test('_ needs a valid value', async () => {
@@ -212,13 +212,13 @@ describe('conditions', () => {
     const open = (r: string) => `for n in ${r} where some(cell(x: n, state: .open))`
     await holds(page, {
       yes: [`len(${open('0..=3')}) == 2`, `len(${open('0..3')}) == 2`, `len(${open('1..=3')}) == 1`, `none(${open('3..=9')})`, `none(${open('5..=2')})`,
-        `some(for n in 0..=3 where n == 3 and some(cell(x: n, state: .init)))`, `len(for n in 1..=9) == 9`, `len(for n in 2 * 2..2 + 3) == 1`,
+        `some(for n in 0..=3 where n == 3 and some(cell(x: n, state: .init)))`, `len(for n in 1..=9) == 9`, `len(for n in (2 * 2)..(2 + 3)) == 1`,
         `none(for n in 0..=3 where none(cell(x: n)) and n != 1)`],
       no: [`some(${open('1..2')})`, `len(${open('0..=9')}) == 3`],
     })
     await expect('pass', page, `behaviour b(x: nat) where some(cell(x, state: .open)) and len(for n in 0..=x where some(cell(x: n))) == 1 {
       assert x == 0 }`, 20)
-    await expect(/`n` is a nat, got -1/, page, `behaviour b(x: nat) where some(cell(x, state: .init)) { assert some(for n in x - 4..=x) }`)
+    await expect(/`n` is a nat, got -1/, page, `behaviour b(x: nat) where some(cell(x, state: .init)) { assert some(for n in (x - 4)..=x) }`)
   })
 
   test('a computed nat that is negative fails the run, if it is reached', async () => {

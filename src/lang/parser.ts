@@ -84,6 +84,7 @@ export function parse(src: string): Decl[] {
   const err = (msg: string, t: Token = peek()): never => {
     throw new SpecSyntaxError(msg, t.line, t.col)
   }
+  const parened = new WeakSet<Expr>() // written in parentheses, for range()
   const show = (t: Token) => (t.t === 'eof' ? 'end of file' : JSON.stringify(String(t.v)))
   const is = (v: string, n = 0) => {
     const t = peek(n)
@@ -335,11 +336,21 @@ export function parse(src: string): Decl[] {
     return e
   }
 
-  // binds looser than arithmetic, and doesn't chain
+  // doesn't chain. Each end is a number, a name or in parentheses: `a * 3..a * 3 + 3` would
+  // parse, but you have to know `..` binds looser than arithmetic to read it.
   function range(): Expr {
+    const start = peek()
     const lo = sum()
     const op = maybe('..=') ?? maybe('..')
-    return op ? { k: 'range', lo, hi: sum(), inclusive: op.v === '..=', line: lo.line } : lo
+    if (!op) return lo
+    bound(lo, start)
+    const end = peek()
+    const hi = sum()
+    bound(hi, end)
+    return { k: 'range', lo, hi, inclusive: op.v === '..=', line: lo.line }
+  }
+  function bound(e: Expr, t: Token) {
+    if (e.k === 'binary' && !parened.has(e)) err(`put a range's end in parentheses unless it's a number or a name, e.g. (x - 1)..=(x + 1)`, t)
   }
 
   function sum(): Expr {
@@ -371,7 +382,7 @@ export function parse(src: string): Decl[] {
     if (is('<')) return { k: 'jsx', el: jsx(), line }
     if (maybe('(')) {
       const e = expr()
-      if (!maybe(',')) return eat(')'), e
+      if (!maybe(',')) return eat(')'), parened.add(e), e
       const items = [e, ...list(')', expr)]
       if (items.length < 2) err(`a tuple has at least two values: (a, b)`, t)
       return { k: 'tuple', items, line }

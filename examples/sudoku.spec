@@ -50,8 +50,8 @@ invariant cells_are_in_their_box(row: nat, col: nat, band: nat, stack: nat)
   assert some(
     cell(row, col, band, stack)
       & <any
-          data-row={band * 3..band * 3 + 3}
-          data-col={stack * 3..stack * 3 + 3}
+          data-row={(band * 3)..(band * 3 + 3)}
+          data-col={(stack * 3)..(stack * 3 + 3)}
         />
   )
 }

@@ -157,8 +157,8 @@ A JSX-like literal is **data**: a description of one element.
     `b` (`0..4` is `0 <= _ < 4`), and `a..=b` includes `b`. This lets a single
     pattern describe an area, e.g. `around` (a 3×3 block).
     - Both ends are needed, and they're numbers: `..4` and `1..` are errors.
-    - `..` binds looser than arithmetic, so `x - 1..=x + 1` means
-      `(x - 1)..=(x + 1)`.
+    - Each end is a number, a name or in parentheses: `(x - 1)..=(x + 1)`.
+      `x - 1..=x + 1` is an error.
     - It isn't only about integers: `0..4` matches `data-x="3.5"`.
     - An empty range (`3..3`, `4..0`) never matches. It isn't an error.
   - An attribute that isn't a valid number (empty, `"abc"`) never matches a

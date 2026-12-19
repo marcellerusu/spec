@@ -160,6 +160,10 @@ describe('compile errors', () => {
     fails(`behaviour b(x: nat, y: nat) where some(cell(x, y)) { assert some(for x in 1..=9) }`, /`x` is already defined/)
     fails(`behaviour b() { assert some(for n in 1..=9 where m == 1) }`, /unknown name `m`/)
     fails(`behaviour b() { assert some(for n in 0.5..=9) }`, /whole numbers/)
+    fails(`behaviour b() { assert some(for n in 1 + 1..=9) }`, /put a range's end in parentheses/)
+    fails(`behaviour b() { assert some(for n in 1..=3 * 3) }`, /put a range's end in parentheses/)
+    fails(`behaviour b() { assert some(<any data-x={(1) + 1..2} />) }`, /put a range's end in parentheses/)
+    assert.doesNotThrow(() => compile(`behaviour b(x: nat) where some(<any data-x={x} />) { assert some(<any data-y={(x * 3)..=(x * 3 + 2)} data-z={-x..x} />) }`))
     fails(`behaviour b() { assert some(for in in 1..=9) }`, /reserved word/)
   })
 
