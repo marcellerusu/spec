@@ -25,29 +25,32 @@ pattern candidate(row: nat, col: nat, band: nat, stack: nat, value: nat) is
     data-candidate={value}
   />
 
+pattern peer(row: nat, col: nat, band: nat, stack: nat, value: nat) is
+  filled(row, value) | filled(col, value) | filled(band, stack, value)
+
 pattern key(value: nat) is
   <button data-key={value} />
 
 invariant board_is_9_by_9() {
-  assert len(cell(_, _, _, _)) == 81
-  assert len(cell(_, _, _, _) & <any data-row={0..9} data-col={0..9} />) == 81
+  assert len(cell()) == 81
+  assert len(cell() & <any data-row={0..9} data-col={0..9} />) == 81
 }
 
 invariant cells_are_unique(row: nat, col: nat)
-  where some(cell(row, col, _, _))
+  where some(cell(row, col))
 {
-  assert len(cell(row, col, _, _)) == 1
+  assert len(cell(row, col)) == 1
 }
 
 invariant cells_are_empty_or_filled(row: nat, col: nat)
-  where some(cell(row, col, _, _))
-    and none(filled(row, col, _, _, _))
+  where some(cell(row, col))
+    and none(filled(row, col))
 {
-  assert some(empty(row, col, _, _))
+  assert some(empty(row, col))
 }
 
 invariant empty_cells_have_no_value() {
-  assert none(empty(_, _, _, _) & filled(_, _, _, _, _))
+  assert none(empty() & filled())
 }
 
 invariant cells_are_in_their_box(row: nat, col: nat, band: nat, stack: nat)
@@ -72,44 +75,39 @@ invariant digits_appear_once_per_unit(
   where some(filled(row, col, band, stack, value))
 {
   assert some(filled(row, col, band, stack, value) & <any data-value={1..=9} />)
-  assert len(filled(row, _, _, _, value)) == 1
-  assert len(filled(_, col, _, _, value)) == 1
-  assert len(filled(_, _, band, stack, value)) == 1
+  assert len(filled(row, value)) == 1
+  assert len(filled(col, value)) == 1
+  assert len(filled(band, stack, value)) == 1
 }
 
 invariant empty_cells_list_every_digit(row: nat, col: nat, band: nat, stack: nat)
   where some(cell(row, col, band, stack))
-    and none(filled(row, col, _, _, _))
+    and none(filled(row, col))
 {
   assert len(
-    candidate(row, col, band, stack, _) & <any data-candidate={1..=9} />
+    candidate(row, col, band, stack) & <any data-candidate={1..=9} />
   ) == 9
 }
 
 invariant candidates_belong_to_an_empty_cell(row: nat, col: nat, value: nat)
-  where some(candidate(row, col, _, _, value))
+  where some(candidate(row, col, value))
 {
-  assert len(candidate(row, col, _, _, value)) == 1
-  assert none(filled(row, col, _, _, _))
+  assert len(candidate(row, col, value)) == 1
+  assert none(filled(row, col))
 }
 
 invariant solved_board_is_full() where some(board(solved: true)) {
-  assert none(candidate(_, _, _, _, _))
+  assert none(candidate())
 }
 
-invariant full_board_is_solved() where none(candidate(_, _, _, _, _)) {
+invariant full_board_is_solved() where none(candidate()) {
   assert some(board(solved: true))
 }
 
-behaviour naked_single(row: nat, col: nat, band: nat, stack: nat, value: nat)
-  where some(candidate(row, col, band, stack, value))
-    and none(
-      for candidate(_, _, _, _, value: other) in all(candidate(row, col, band, stack, _))
-        where other != value
-          and none(filled(row, _, _, _, value: other))
-          and none(filled(_, col, _, _, value: other))
-          and none(filled(_, _, band, stack, value: other))
-    )
+behaviour naked_single(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
+  where some(empty(row, col, band, stack))
+    and none(peer(row, col, band, stack, value))
+    and len(for other in 1..=9 where none(peer(row, col, band, stack, value: other))) == 1
 {
   click cell(row, col, band, stack)
   click key(value)
@@ -118,8 +116,8 @@ behaviour naked_single(row: nat, col: nat, band: nat, stack: nat, value: nat)
 
 behaviour full_house_within_box(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
   where some(empty(row, col, band, stack))
-    and len(empty(_, _, band, stack)) == 1
-    and none(filled(_, _, band, stack, value))
+    and len(empty(band, stack)) == 1
+    and none(filled(band, stack, value))
 {
   click cell(row, col, band, stack)
   click key(value)
@@ -128,8 +126,8 @@ behaviour full_house_within_box(row: nat, col: nat, band: nat, stack: nat, value
 
 behaviour full_house_within_row(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
   where some(empty(row, col, band, stack))
-    and len(empty(row, _, _, _)) == 1
-    and none(filled(row, _, _, _, value))
+    and len(empty(row)) == 1
+    and none(filled(row, value))
 {
   click cell(row, col, band, stack)
   click key(value)
@@ -138,8 +136,8 @@ behaviour full_house_within_row(row: nat, col: nat, band: nat, stack: nat, value
 
 behaviour full_house_within_col(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
   where some(empty(row, col, band, stack))
-    and len(empty(_, col, _, _)) == 1
-    and none(filled(_, col, _, _, value))
+    and len(empty(col)) == 1
+    and none(filled(col, value))
 {
   click cell(row, col, band, stack)
   click key(value)

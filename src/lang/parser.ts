@@ -19,6 +19,7 @@ export type Expr = Pos &
     | { k: 'call'; name: string; args: Arg[] }
     | { k: 'jsx'; el: Jsx }
     | { k: 'and'; parts: Expr[] } // p & q
+    | { k: 'or'; parts: Expr[] } // p | q
     | { k: 'tuple'; items: Expr[] } // (a, b): only compared
   )
 
@@ -33,8 +34,14 @@ export type Jsx = Pos & {
 /** `range`: the type was `lo..hi` or `lo..=hi`, a `nat` the runner tries each value of. Kept inclusive. */
 export type Param = Pos & { name: string; type: string; range?: { lo: number; hi: number } }
 
-/** What `some`, `none` and `len` look at: a pattern, or `for d in all(p) where cond` (the elements of `p` whose values pass). */
-export type Matches = Expr | (Pos & { k: 'for'; read: Expr; all: Expr; where: Cond[] })
+/**
+ * What `some`, `none` and `len` look at: a pattern, `for d in all(p) where cond` (the elements of `p` whose values
+ * pass), or `for n in lo..=hi where cond` (the numbers that pass).
+ */
+export type Matches =
+  | Expr
+  | (Pos & { k: 'for'; read: Expr; all: Expr; where: Cond[] })
+  | (Pos & { k: 'forRange'; name: string; range: Expr; where: Cond[] })
 
 export type Cond = Pos &
   (
@@ -183,16 +190,29 @@ export function parse(src: string): Decl[] {
     return { k: t.v as 'some' | 'none', pattern, line: t.line }
   }
 
-  // a pattern, or `for d in all(p) where cond`, with no body: the elements of `p` whose values pass
+  // a pattern, `for d in all(p) where cond` or `for n in lo..=hi where cond`, with no body: the elements of `p`, or the
+  // numbers, that pass
   function matches(pattern: () => Expr): Matches {
     const line = peek().line
     if (!maybe('for')) return pattern()
+    if (overRange()) {
+      const name = newName('a name')
+      eat('in')
+      const t = peek()
+      const r = range()
+      if (r.k !== 'range') err(`expected all(...) or a range after \`in\`, e.g. for n in 1..=9`, t)
+      return { k: 'forRange', name, range: r, where: maybe('where') ? conds() : [], line }
+    }
     const { read, all, where } = forHead()
     return { k: 'for', read, all, where, line }
   }
 
+  // after `for`: `n in lo..=hi`, not `d in all(p)`
+  const overRange = () => peek().t === 'ident' && is('in', 1) && !is('all', 2)
+
   // `d in all(p) where cond`, after `for`
   function forHead() {
+    if (overRange()) err(`a for over a range only goes in a condition: some(for ...), none(for ...) or len(for ...)`)
     const read = expr()
     eat('in')
     eat('all')
@@ -285,8 +305,18 @@ export function parse(src: string): Decl[] {
     return { value: expr(), line }
   }
 
-  // `&` binds loosest. Both sides have to be patterns.
+  // `|` binds loosest, then `&`. Both sides have to be patterns.
   function expr(): Expr {
+    const start = i
+    const first = both()
+    if (!is('|')) return first
+    if (!isPatternLike(first)) err(`expected a pattern before |`, toks[start])
+    const parts = [first]
+    while (maybe('|')) parts.push(patternOnly(both))
+    return { k: 'or', parts, line: first.line }
+  }
+
+  function both(): Expr {
     const start = i
     const first = range()
     if (!is('&')) return first
@@ -297,7 +327,7 @@ export function parse(src: string): Decl[] {
   }
 
   // a name may still turn out not to be a pattern: compile.ts checks that
-  const isPatternLike = (e: Expr) => e.k === 'jsx' || e.k === 'call' || e.k === 'name' || e.k === 'and'
+  const isPatternLike = (e: Expr) => e.k === 'jsx' || e.k === 'call' || e.k === 'name' || e.k === 'and' || e.k === 'or'
   function patternOnly(parse: () => Expr): Expr {
     const t = peek()
     const e = parse()

@@ -22,6 +22,8 @@ export type Value = string | number | Var | Range | Any | Present
 /** The element's whole text, as a value. Stricter than a string, so what's read is what's found again. */
 export type Text = { $text: Exclude<Value, Range | Present> }
 export type PNode = { tags: string[]; attrs: [string, Value][]; texts: (string | Text)[]; children: PNode[] }
+/** `p | q`: the alternatives. An element matches if it matches any of them. Most patterns have one. */
+export type Pattern = PNode[]
 
 export const isVar = (v: unknown): v is Var => typeof v === 'object' && v !== null && '$var' in v
 
@@ -30,6 +32,12 @@ export const varsOf = (node: PNode): Var[] => [
   ...node.texts.map((t) => (typeof t === 'string' ? t : t.$text)).filter(isVar),
   ...node.children.flatMap(varsOf),
 ]
+
+/** The names every alternative of `p` reads: only those have a value whichever one an element matched. */
+export const readsOf = (p: Pattern): string[] => {
+  const [first, ...rest] = p.map((node) => new Set(varsOf(node).map((v) => v.$var)))
+  return [...(first ?? [])].filter((name) => rest.every((names) => names.has(name)))
+}
 
 // ---- display (for error messages) -------------------------------------------
 
@@ -40,9 +48,11 @@ const fmt = (v: Exclude<Value, Present>): string =>
   : '$any' in v ? '{_}'
   : `{${v.$range.lo}${v.$range.inclusive ? '..=' : '..'}${v.$range.hi}}`
 
-export function display(node: PNode): string {
+export const display = (p: Pattern): string => p.map(shape).join(' | ')
+
+function shape(node: PNode): string {
   const tag = node.tags.length ? node.tags.join('&') : 'any'
   const attrs = node.attrs.map(([k, v]) => (typeof v === 'object' && '$present' in v ? ` ${k}` : ` ${k}=${fmt(v)}`)).join('')
-  const inside = [...node.texts.map((t) => (typeof t !== 'string' ? (typeof t.$text === 'string' ? `{${fmt(t.$text)}}` : fmt(t.$text)) : t)), ...node.children.map(display)]
+  const inside = [...node.texts.map((t) => (typeof t !== 'string' ? (typeof t.$text === 'string' ? `{${fmt(t.$text)}}` : fmt(t.$text)) : t)), ...node.children.map(shape)]
   return inside.length ? `<${tag}${attrs}>${inside.join('')}</${tag}>` : `<${tag}${attrs} />`
 }

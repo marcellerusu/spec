@@ -5,7 +5,7 @@
 // (a "dry run", which also enters every `for` body), so mistakes in names,
 // labels, types and expressions are reported before anything runs.
 
-import { display, isVar, varsOf, type Any, type Kind, type PNode, type Range, type Text, type Value, type Var } from '../pattern.ts'
+import { display, isVar, readsOf, varsOf, type Any, type Kind, type Pattern, type PNode, type Range, type Text, type Value, type Var } from '../pattern.ts'
 import { isKey, KEYS, type Behaviour, type Generated, type Invariant, type Command, type Cond, type Matches, type Where } from '../commands.ts'
 import { SpecSyntaxError } from './lexer.ts'
 import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Matches as MatchesAst, type Param, type Stmt } from './parser.ts'
@@ -22,13 +22,21 @@ class NotNat extends SpecError {}
 class EnumVal {
   constructor(readonly type: string, readonly name: string) {}
 }
-type PatVal = { pattern: PNode }
+type PatVal = { pattern: Pattern }
 type Val = number | string | boolean | EnumVal | Var | Any | Range | PatVal
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 const isAny = (v: unknown): v is Any => isObj(v) && '$any' in v
 const isPat = (v: unknown): v is PatVal => isObj(v) && 'pattern' in v
 const isRange = (v: unknown): v is Range => isObj(v) && '$range' in v
+
+const NOTHING: PNode = { tags: [], attrs: [], texts: [], children: [] }
+// one element that matches both: all their constraints are kept
+const merge = (a: PNode, b: PNode): PNode =>
+  ({ tags: [...new Set([...a.tags, ...b.tags])], attrs: [...a.attrs, ...b.attrs], texts: [...a.texts, ...b.texts], children: [...a.children, ...b.children] })
+// every way of choosing one alternative from each of `parts`, joined onto `start` one after another
+const product = (start: PNode, parts: Pattern[], join: (a: PNode, b: PNode) => PNode): Pattern =>
+  parts.reduce<Pattern>((ways, alts) => ways.flatMap((way) => alts.map((alt) => join(way, alt))), [start])
 
 type EnumDecl = Decl & { k: 'enum' }
 type PatternDecl = Decl & { k: 'pattern' }
@@ -204,6 +212,8 @@ class Compiler {
         return { pattern: this.jsx(e.el, vars) }
       case 'and':
         return { pattern: this.and(e.parts, vars, e.line) }
+      case 'or':
+        return { pattern: e.parts.flatMap((p) => this.pattern(p, vars)) }
       case 'tuple':
         throw new SpecError(`a tuple can only be compared: (a, b) == (c, d)`, e.line)
     }
@@ -217,7 +227,7 @@ class Compiler {
     throw new SpecError(`${what} needs numbers, got ${this.describe(v)}`, e.line)
   }
 
-  pattern(e: Expr, vars: Map<string, Val>): PNode {
+  pattern(e: Expr, vars: Map<string, Val>): Pattern {
     // patterns aren't values, so a variable with the same name is something else
     const constant = e.k === 'name' ? this.patterns.get(e.name) : undefined
     if (constant && !constant.params.length) return this.pattern(constant.body, new Map())
@@ -226,24 +236,31 @@ class Compiler {
     return v.pattern
   }
 
-  // matches arguments to parameters: in order, all of them, labelled unless the
-  // argument is `_` or a name equal to the parameter's
-  args(what: string, params: Param[], args: Arg[], line: number): { p: Param; a: Arg }[] {
+  // matches arguments to parameters by name. Each one is labelled, or is a variable with its parameter's name. There
+  // are no positions: a parameter with no argument is `_`, any value, unless `all` says every one needs a value
+  args(what: string, params: Param[], args: Arg[], line: number, all = false): { p: Param; a: Arg }[] {
     const sig = `${what}(${params.map((p) => p.name).join(', ')})`
-    if (args.length !== params.length)
-      throw new SpecError(`${sig} takes ${params.length} argument${params.length === 1 ? '' : 's'}, got ${args.length}: every parameter needs one (use _ for any value)`, line)
-    return params.map((p, i) => {
-      const a = args[i]
-      if (a.label !== undefined && a.label !== p.name)
-        throw new SpecError(`argument ${i + 1} of ${sig} is \`${p.name}\`, but it's labelled \`${a.label}\``, a.line)
-      const punned = a.value.k === 'name' && a.value.name === p.name
-      if (a.label === undefined && !punned && a.value.k !== 'any')
-        throw new SpecError(`argument ${i + 1} of ${sig} needs its label: ${p.name}: ...`, a.line)
-      return { p, a }
+    const given = new Map<string, Arg>()
+    for (const a of args) {
+      const punned = a.label === undefined && a.value.k === 'name' ? a.value.name : undefined
+      if (a.label === undefined && a.value.k === 'any')
+        throw new SpecError(`${sig}: leave out \`_\`. Arguments have no positions, and a parameter with no argument is any value`, a.line)
+      const name = a.label ?? punned
+      if (name === undefined) throw new SpecError(`${sig}: this argument needs a label, the parameter it's for, e.g. ${params[0]?.name ?? 'x'}: ...`, a.line)
+      if (!params.some((p) => p.name === name))
+        throw new SpecError(punned ? `\`${name}\` isn't a parameter of ${sig}: label it, e.g. ${params[0]?.name ?? 'x'}: ${name}` : `${sig} has no parameter \`${name}\``, a.line)
+      if (given.has(name)) throw new SpecError(`${sig}: \`${name}\` is given twice`, a.line)
+      given.set(name, a)
+    }
+    return params.map((p) => {
+      const a = given.get(p.name)
+      if (a) return { p, a }
+      if (all) throw new SpecError(`${sig} needs a value for \`${p.name}\``, line)
+      return { p, a: { label: p.name, value: { k: 'any', line }, line } }
     })
   }
 
-  call(name: string, args: Arg[], vars: Map<string, Val>, line: number): PNode {
+  call(name: string, args: Arg[], vars: Map<string, Val>, line: number): Pattern {
     const d = this.patterns.get(name)
     if (!d) throw new SpecError(this.decls.has(name) ? `\`${name}\` is ${this.decls.get(name)!.k === 'invariant' ? 'an invariant' : 'a behaviour'}, not a pattern` : `unknown pattern \`${name}\``, line)
     const inner = new Map<string, Val>()
@@ -255,22 +272,27 @@ class Compiler {
     return this.pattern(d.body, inner)
   }
 
-  // one element that matches every part: all their constraints are kept
-  and(parts: Expr[], vars: Map<string, Val>, line: number): PNode {
-    const nodes = parts.map((p) => this.pattern(p, vars))
-    const tags = [...new Set(nodes.flatMap((n) => n.tags))]
-    if (tags.length > 1) throw new SpecError(`this can never match: one element can't be both ${tags.map((t) => `<${t}>`).join(' and ')}`, line)
-    return { tags, attrs: nodes.flatMap((n) => n.attrs), texts: nodes.flatMap((n) => n.texts), children: nodes.flatMap((n) => n.children) }
+  // one element that matches every part: all their constraints are kept. With alternatives, (p | q) & r is p & r | q & r,
+  // and a combination with two tags is left out: it's an error only if that leaves nothing
+  and(parts: Expr[], vars: Map<string, Val>, line: number): Pattern {
+    const ways = product(NOTHING, parts.map((p) => this.pattern(p, vars)), merge)
+    const possible = ways.filter((n) => n.tags.length <= 1)
+    if (!possible.length) {
+      const tags = ways[0].tags
+      throw new SpecError(`this can never match: one element can't be both ${tags.map((t) => `<${t}>`).join(' and ')}`, line)
+    }
+    return possible
   }
 
-  jsx(el: Jsx, vars: Map<string, Val>): PNode {
+  // a child with alternatives makes an alternative of the whole literal for each
+  jsx(el: Jsx, vars: Map<string, Val>): Pattern {
     const attrs = new Map<string, Value>()
     for (const a of el.attrs) {
       if (attrs.has(a.name)) throw new SpecError(`attribute \`${a.name}\` is written twice`, a.line)
       attrs.set(a.name, a.value ? this.attr(this.expr(a.value, vars), a.value.line) : { $present: true })
     }
     const texts: PNode['texts'] = []
-    const children: PNode[] = []
+    const children: Pattern[] = []
     for (const c of el.children)
       if (c.k === 'str') {
         const text = c.v.replace(/\s+/g, ' ').trim()
@@ -283,7 +305,8 @@ class Compiler {
       } else children.push(this.pattern(c, vars))
     if (texts.length > 1 && texts.some((t) => typeof t !== 'string'))
       throw new SpecError(`a variable is the whole text of <${el.tag}>, so it can't be mixed with other text`, el.line)
-    return { tags: el.tag === 'any' ? [] : [el.tag], attrs: [...attrs], texts, children }
+    const self: PNode = { tags: el.tag === 'any' ? [] : [el.tag], attrs: [...attrs], texts, children: [] }
+    return product(self, children, (n, child) => ({ ...n, children: [...n.children, child] }))
   }
 
   attr(v: Val, line: number): Value {
@@ -301,17 +324,18 @@ class Compiler {
     // each `some(...)` in `where`, and the parameters its pattern reads
     const asVars = new Map<string, Val>(d.params.map((p) => [p.name, { $var: p.name, ...this.kind(p) }]))
     // (not a `some(for ...)`: its names are its own)
-    const somes: { cond: CondAst; pattern: Expr; node: PNode; read: Set<string> }[] = []
+    const somes: { cond: CondAst; pattern: Expr; node: Pattern; read: Set<string> }[] = []
     for (const c of d.where) {
-      if (c.k !== 'some' || c.pattern.k === 'for') continue
-      let n: PNode
+      if (c.k !== 'some' || c.pattern.k === 'for' || c.pattern.k === 'forRange') continue
+      let n: Pattern
       try {
         n = this.pattern(c.pattern, asVars)
       } catch (e) {
         if (e instanceof SpecError && e.message.startsWith('a value read from the page')) continue
         throw e
       }
-      somes.push({ cond: c, pattern: c.pattern, node: n, read: new Set(varsOf(n).map((v) => v.$var)) })
+      // (with alternatives, only what every one of them reads)
+      somes.push({ cond: c, pattern: c.pattern, node: n, read: new Set(readsOf(n)) })
     }
     // one that none of them reads is an input: the runner tries each case of an enum, and
     // generates a value of any other type. (an invariant is about the page, so it has no inputs)
@@ -335,7 +359,7 @@ class Compiler {
     const enumerated = inputs.flatMap(({ name, range }) =>
       range ? [{ name, values: Array.from({ length: range.hi - range.lo + 1 }, (_, i) => range.lo + i) }] : [],
     )
-    const node: PNode = found?.node ?? { tags: [], attrs: [], texts: [], children: [] }
+    const node: Pattern = found?.node ?? [NOTHING]
     return { source: found?.cond, read: found?.pattern, node, scope, cases, generated, enumerated }
   }
 
@@ -424,12 +448,27 @@ class Compiler {
 
   // a pattern, or `for d in all(p) where cond`: the elements of `p` whose values, read through `d`, pass
   matches(m: MatchesAst, vars: Scope): Matches {
+    if (m.k === 'forRange') return this.numbers(m, vars)
     if (m.k !== 'for') return this.pattern(m, vars)
     const list = this.pattern(m.all, vars)
     const { read, node, binders, bind } = this.reading(m.read, list, vars)
     const where = (b: Record<string, unknown>) => m.where.map((c) => this.cond(c, bind(b)))
     if (this.dry) where(this.standIns(binders))
     return { list, read, node, where, at: this.where(m.line) }
+  }
+
+  // `for n in lo..=hi where cond`: the bounds are known by the time a condition is built, so it's one list of
+  // conditions for each number
+  numbers(m: MatchesAst & { k: 'forRange' }, vars: Scope): Matches {
+    if (vars.has(m.name)) throw new SpecError(`\`${m.name}\` is already defined: reusing a name isn't allowed, choose a new one`, m.line)
+    const r = this.expr(m.range, vars) as Range
+    const lo = r.$range.lo
+    const hi = r.$range.inclusive ? r.$range.hi : r.$range.hi - 1
+    if (!Number.isInteger(lo) || !Number.isInteger(r.$range.hi)) throw new SpecError(`a range to loop over has whole numbers at its ends`, m.line)
+    if (lo < 0 && !this.dry) throw new NotNat(`\`${m.name}\` is a nat, got ${lo}`, m.line)
+    const each: Cond[][] = []
+    for (let n = Math.max(lo, 0); n <= hi; n++) each.push(m.where.map((c) => this.cond(c, new Map(vars).set(m.name, n))))
+    return { each }
   }
 
   // values are known by the time a condition is built, so comparing them doesn't need the page
@@ -488,7 +527,7 @@ class Compiler {
         const b = this.behaviours.get(st.name)
         if (!d || !b) throw new SpecError(this.patterns.has(st.name) ? `\`${st.name}\` is a pattern: use it in click, some(...) or none(...)` : `unknown behaviour \`${st.name}\``, st.line)
         const c: Record<string, unknown> = {}
-        for (const { p, a } of this.args(st.name, d.params, st.args, st.line)) {
+        for (const { p, a } of this.args(st.name, d.params, st.args, st.line, true)) {
           if (a.value.k === 'any') throw new SpecError(`a behaviour argument can't be _: pass a value`, a.line)
           const v = this.expr(a.value, s, p)
           this.check(v, p, a.line, st.name)
@@ -538,7 +577,7 @@ class Compiler {
 
   // `d` in `for d in all(p)`, a pattern call with only new names and _: what it reads, `p` and `d` together as one
   // element, the new names, and a copy of the scope with them filled in
-  reading(r: Expr, list: PNode, s: Scope) {
+  reading(r: Expr, list: Pattern, s: Scope) {
     if (r.k !== 'call') throw new SpecError(`expected a pattern call after \`for\`, e.g. for cell(x: x1, y: y1, _, _) in ...`, r.line)
     const d = this.patterns.get(r.name)
     if (!d) throw new SpecError(`unknown pattern \`${r.name}\``, r.line)
@@ -554,7 +593,7 @@ class Compiler {
       return a
     })
     const asVars = new Map<string, Val>(binders.map((b) => [b.name, { $var: b.name, ...this.kind(b) }]))
-    let read: PNode
+    let read: Pattern
     try {
       read = this.call(r.name, args, asVars, r.line)
     } catch (e) {
@@ -562,7 +601,9 @@ class Compiler {
         throw new SpecError(`\`${r.name}\` computes with its parameters, so it can't read values back: read through a pattern that puts each parameter straight into an attribute or text`, r.line)
       throw e
     }
-    const node: PNode = { tags: [...list.tags, ...read.tags], attrs: [...list.attrs, ...read.attrs], texts: [...list.texts, ...read.texts], children: [...list.children, ...read.children] }
+    const unread = binders.find((b) => !readsOf(read).includes(b.name))
+    if (unread) throw new SpecError(`\`${r.name}\` doesn't read \`${unread.name}\` in every alternative, so it can't be read back through it`, r.line)
+    const node = product(NOTHING, [list, read], merge)
     const bind = (b: Record<string, unknown>): Scope => {
       const vars = new Map(s)
       for (const p of binders) vars.set(p.name, this.fromPage(p, b[p.name]))

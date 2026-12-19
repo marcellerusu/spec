@@ -51,36 +51,36 @@ pattern cell(x: nat, y: nat, state: State, mine: bool) is
   <any data-x={x} data-y={y} data-state={state} data-is-mine={mine} />
 
 pattern around(x: nat, y: nat, state: State, mine: bool) is
-  cell(_, _, state, mine)
+  cell(state, mine)
     & <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} />
 
 invariant cells_are_unique(x: nat, y: nat)
-  where some(cell(x, y, _, _))
+  where some(cell(x, y))
 {
-  assert len(cell(x, y, _, _)) == 1
+  assert len(cell(x, y)) == 1
 }
 
 invariant empty_cells_open_their_neighbours(x: nat, y: nat)
-  where some(cell(x, y, state: .open, _))
-    and none(around(x, y, _, mine: true))
+  where some(cell(x, y, state: .open))
+    and none(around(x, y, mine: true))
 {
-  assert none(around(x, y, state: .init, _))
+  assert none(around(x, y, state: .init))
 }
 
 behaviour open(x: nat, y: nat)
-  where some(cell(x, y, state: .init, _))
+  where some(cell(x, y, state: .init))
 {
-  click cell(x, y, _, _)
-  assert some(cell(x, y, state: .open, _))
+  click cell(x, y)
+  assert some(cell(x, y, state: .open))
 }
 
 behaviour toggle_flag(x: nat, y: nat, state: State)
-  where some(cell(x, y, state, _))
-    and none(cell(x, y, state: .open, _))
+  where some(cell(x, y, state))
+    and none(cell(x, y, state: .open))
 {
-  right click cell(x, y, _, _)
-  assert none(cell(x, y, state, _))
-  assert none(cell(x, y, state: .open, _))
+  right click cell(x, y)
+  assert none(cell(x, y, state))
+  assert none(cell(x, y, state: .open))
 }
 ```
 
@@ -92,7 +92,7 @@ value that doesn't convert doesn't match.
 - `nat`: a non-negative integer. `"-1"`, `"1.5"` and `"abc"` all fail to convert.
   Intentional, not `num`.
   - A number computed in the spec is checked **when the spec runs**:
-    `cell(x: x - 1, y, _, _)` is fine until `x` is 0, and then the walk fails
+    `cell(x: x - 1, y)` is fine until `x` is 0, and then the walk fails
     with a type error. In a `where`, that happens if any candidate gets there.
   - Only arguments are checked. `x - 1` in an attribute (as in `around`) can
     be negative, and just doesn't match.
@@ -166,7 +166,7 @@ A JSX-like literal is **data**: a description of one element.
 - Ranges only appear as attribute values, and as [types](#types). They are never passed as
   arguments to a pattern, so a `nat` parameter always holds a `nat`.
 - **Children** are other literals, text, or a pattern or a variable in braces:
-  `<div>{cell(x, y, _, _)}</div>`, `<b>{desc}</b>`.
+  `<div>{cell(x, y)}</div>`, `<b>{desc}</b>`.
   - **Nesting means descendant, not direct child.** `<a><b/></a>` matches
     `<a><c><b/></c></a>`, the same way CSS's descendant combinator works.
   - A pattern with no children says nothing about the element's contents.
@@ -248,31 +248,29 @@ pattern name(param: type, ...) is <pattern>
 - A pattern with no parameters is a constant. A pattern whose
   parameters feed expressions (`x - 1`) is the same kind of thing. There's no
   separate "computed pattern".
-- There are no default values for parameters.
+- There are no default values for parameters: one left out of a call is any value.
 - Rest parameters are out of scope. A pattern that forwards parameters to
   another one lists them again.
 
 ### Calling a pattern
 
 ```
-cell(x, y, _, _)
-cell(x, y, state: .open, _)
-cell(x: x1, y: y1, _, mine: true)
+cell(x, y)
+cell(x, y, state: .open)
+cell(x: x1, y: y1, mine: true)
 ```
 
-- **Every parameter gets an argument, in the order they were declared.** Nothing
-  can be left out.
-- **`_` means "any value"** for that parameter.
-- **Labels:** an argument needs its parameter's name as a label, except in two
-  cases:
-  - it's a variable with the same name as the parameter (`x` for `x`), like
-    JS's `{ x }`,
-  - it's `_`.
+- **Arguments have no positions.** Each one names the parameter it's for, so they
+  can come in any order. An argument is either:
+  - labelled with its parameter's name: `state: .open`, `x: x1`,
+  - a variable with the same name as the parameter (`x` for `x`), like JS's `{ x }`.
 
-  So `cell(a, b, .open, _)` is an error, and the correct form is
-  `cell(x: a, y: b, state: .open, _)`. The label doesn't change the meaning,
-  because order already does. It's a check that the reader and the compiler
-  agree about which argument is which.
+  So `cell(a, b, .open)` and `cell(x, y, _, _)` are errors. The correct forms are
+  `cell(x: a, y: b, state: .open)` and `cell(x, y)`.
+- **A parameter with no argument is any value.** `cell(x, y)` is any cell at `x, y`,
+  and `cell()` is any cell. Like `_` used to, it still needs the attribute to be
+  there with a valid value. `state: _` says the same thing out loud.
+- A label that isn't a parameter, or a parameter given twice, is an error.
 - There's no variant syntax (`cell/open`). Pass a labelled argument instead.
 
 ### Combining patterns: `&`
@@ -290,7 +288,7 @@ pattern b is a & <div><div /></div>
 - **It only adds constraints.** Anything that matches `p & q` also matches `p`.
   Attributes, tags and children from both sides all have to hold.
 - **The same attribute on both sides has to satisfy both.**
-  `cell(_, _, state, mine) & <any data-x={1..=3} />` narrows `data-x`.
+  `cell(state, mine) & <any data-x={1..=3} />` narrows `data-x`.
   `<any data-s="a" /> & <any data-s="b" />` never matches. This isn't reported
   as an error, so `none(...)` of it always passes.
 - **Two different tags** (`<button /> & <div />`) are a compile error. `<any>`
@@ -301,6 +299,27 @@ pattern b is a & <div><div /></div>
   The pattern after `for` is the exception: it has to be a single call.
 - **There's no spread or override.** To vary part of a pattern, make that part a
   parameter.
+
+### Alternatives: `|`
+
+`p | q` matches **every element that matches `p` or `q`**, like a union type in TypeScript.
+
+```
+pattern peer(row: nat, col: nat, band: nat, stack: nat, value: nat) is
+  filled(row, value) | filled(col, value) | filled(band, stack, value)
+```
+
+`peer` is every filled cell in the row, the column or the box.
+
+- **An element counts once.** A cell in both the row and the box is one element of `peer(...)`,
+  so `len` counts it once.
+- **`&` binds tighter.** `p & q | r` is `(p & q) | r`. With brackets, `(p | q) & r` is
+  `p & r | q & r`. A combination that can never match, like `<a /> & <div />`, is left out; it's
+  an error only if that leaves nothing.
+- **A value is read only if every alternative reads it.** Through `peer`, `value` can be read
+  but `row` can't, since the column's alternative doesn't look at the row. A behaviour's parameter
+  that isn't read that way is an input, and a name after `for` has to be read by every alternative.
+- It works wherever a pattern does: `click p | q` still needs exactly one element.
 
 ### Reading values back
 
@@ -319,12 +338,12 @@ a behaviour's values come from, and the names in a `for`.
 ## Conditions
 
 - `some(p)`: at least one element matches `p`. It doesn't mean "all":
-  `some(around(x, y, state: .open, _))` is true as soon as the cell at `x, y`
+  `some(around(x, y, state: .open))` is true as soon as the cell at `x, y`
   itself is open.
 - `none(p)`: no element matches `p`. This is the way to say "all":
   "every neighbour is open" is written as "no neighbour is not open".
   - There's no "not" yet, so "not open" has to list the other cases:
-    `none(around(x, y, state: .init, _)) and none(around(x, y, state: .flagged, _))`.
+    `none(around(x, y, state: .init)) and none(around(x, y, state: .flagged))`.
     A case added to the enum later has to be added here too.
 - `len(p) == len(q)`, `len(p) == 3`: how many elements match. Each element counts
   once, however many ways it matches. `len` goes on the left, and it can
@@ -350,9 +369,9 @@ values, read through `d`, pass its `where`.
 
 ```
 none(
-  for cell(x: x1, y: y1, _, _) in all(around(x, y, state: .init, _))
+  for cell(x: x1, y: y1) in all(around(x, y, state: .init))
     where (x1, y1) != (x, y)
-      and none(around(x: x1, y: y1, _, mine: true))
+      and none(around(x: x1, y: y1, mine: true))
 )
 ```
 
@@ -360,13 +379,29 @@ none(
 in turn, through its own names, so it can say something about other elements of the page.
 
 - `d` and `all(p)` follow the rules of [the statement](#for--in-all): `d` is a pattern call
-  with only new names and `_`, and every element of `all(p)` has to fit it, or the spec fails
+  with only new names, and every element of `all(p)` has to fit it, or the spec fails
   at that line.
 - The new names only exist in its `where`.
 - `len` counts **elements**, like `len(p)`, not distinct values: an element counts once if any
   way of reading it passes.
 - It looks where the condition does: inside a `within`, only inside, and so does its `where`.
 - It never lists a behaviour's candidates: its names are its own.
+
+### `for` over a range
+
+`some`, `none` and `len` can also go through the numbers of a range, with `for n in lo..=hi`
+(or `lo..hi`): the numbers that pass its `where`.
+
+```
+len(for other in 1..=9 where none(peer(row, col, band, stack, value: other))) == 1
+```
+
+"Exactly one digit isn't held by any peer." Use it for values the page doesn't list.
+
+- `n` is a new name, a `nat`, and only exists in its `where`. Without a `where`, every number counts.
+- The ends are worked out when the condition is reached, so they can use values: `for n in 0..=x`.
+  A range whose start is less than 0 fails the run, like any other number that isn't a `nat`.
+- It only goes in a condition. A `for` statement still goes through `all(p)`.
 
 Conditions about patterns are checked against the live page when they're reached.
 
@@ -398,7 +433,7 @@ If no candidate passes, the behaviour can't happen yet, and the walk tries anoth
 
 **Where candidates come from:** a `some(...)` in the `where` whose pattern puts
 every parameter (except [inputs](#inputs)) straight into an attribute or text, e.g.
-`some(cell(x, y, state: .init, _))`. The first one that does lists the
+`some(cell(x, y, state: .init))`. The first one that does lists the
 candidates, and the rest of `where` filters them. If the parameters are only read
 by several `some(...)`s between them, it's an error.
 
@@ -408,18 +443,18 @@ by several `some(...)`s between them, it's an error.
 enum Input { mouse, spacebar }
 
 behaviour toggle_flag(x: nat, y: nat, state: State, input: Input)
-  where some(cell(x, y, state, _))
-    and none(cell(x, y, state: .open, _))
+  where some(cell(x, y, state))
+    and none(cell(x, y, state: .open))
 {
   match input {
-    .mouse { right click cell(x, y, _, _) }
+    .mouse { right click cell(x, y) }
     .spacebar {
-      hover cell(x, y, _, _)
+      hover cell(x, y)
       keypress .space
     }
   }
-  assert none(cell(x, y, state, _))
-  assert none(cell(x, y, state: .open, _))
+  assert none(cell(x, y, state))
+  assert none(cell(x, y, state: .open))
 }
 ```
 
@@ -437,8 +472,8 @@ page, and `input` is an input.
   ```
   behaviour full_house_within_col(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
     where some(empty(row, col, band, stack))
-      and len(empty(_, col, _, _)) == 1
-      and none(filled(_, col, _, _, value))
+      and len(empty(col)) == 1
+      and none(filled(col, value))
   ```
 
   Unlike an enum, it's one behaviour with one line in the report.
@@ -449,7 +484,7 @@ page, and `input` is an input.
   behaviour add_item(text: string) {
     type text new_item()
     keypress .enter
-    assert some(item(desc: text, _))
+    assert some(item(desc: text))
   }
   ```
 
@@ -469,8 +504,8 @@ page, and `input` is an input.
 
 `toggle_flag(x, y, state, input)` runs a behaviour with the caller's values.
 
-- The arguments follow the same rules as a pattern's, except that `_` isn't
-  allowed: `toggle_flag(x: x1, y: y1, state, input: .mouse)`.
+- The arguments follow the same rules as a pattern's, except that every parameter
+  needs a value, and `_` isn't one: `toggle_flag(x: x1, y: y1, state, input: .mouse)`.
 - The called behaviour's `where` is checked against them. If it doesn't hold:
   - **before any action in the step**, the step can't happen, including every
     parent: the values were just a bad pick. The walk tries another.
@@ -566,10 +601,10 @@ the `<body>`.
   moment. Actions in the block don't change the list.
 - `all(p)` only goes after `in`. It can't be named or passed around.
 - `for d in all(p)` reads values out of each snapshot through `d`, a pattern
-  call, e.g. `for cell(x: x1, y: y1, _, _) in all(around(x, y, _, _))`.
+  call, e.g. `for cell(x: x1, y: y1) in all(around(x, y))`.
   - The names in `d` are **new names**, filled from the snapshot,
     like JS `for (const { x: x1, y: y1 } of cells)`.
-  - `d` may only contain new names and `_`. Filter in `all(...)` instead.
+  - `d` may only contain new names. Filter in `all(...)` instead.
   - Every parameter in `d` has to go straight to an attribute or text
     (see [Reading values back](#reading-values-back)).
   - If a snapshot doesn't fit `d` (e.g. it's missing `data-x`), the spec fails
@@ -579,9 +614,9 @@ the `<body>`.
 
 ```
 match input {
-  .mouse { click cell(x, y, _, _) }
+  .mouse { click cell(x, y) }
   .spacebar {
-    hover cell(x, y, _, _)
+    hover cell(x, y)
     keypress .space
   }
 }
@@ -626,9 +661,9 @@ a pattern is what it matches. `within` is how to click the button in it.
 
 ```
 invariant cells_are_unique(x: nat, y: nat)
-  where some(cell(x, y, _, _))
+  where some(cell(x, y))
 {
-  assert len(cell(x, y, _, _)) == 1
+  assert len(cell(x, y)) == 1
 }
 ```
 
@@ -653,11 +688,11 @@ invariant cells_are_unique(x: nat, y: nat)
   - pattern, behaviour and invariant parameters,
   - the names in the pattern on the left of a `for ... in`, as a statement or in a
     [condition](#for-in-a-condition).
-- **Everywhere else, a name is a use.** `cell(x: x1, y: y1, _, _)` means the cell
+- **Everywhere else, a name is a use.** `cell(x: x1, y: y1)` means the cell
   at the existing `x1, y1`. A name that hasn't been made yet is an error.
 - **Reusing a name that's already in scope (shadowing) is an error.**
-  `for cell(x, y, _, _) in all(...)` inside a behaviour that already has
-  `x, y` has to rename them: `for cell(x: x1, y: y1, _, _) in all(...)`.
+  `for cell(x, y) in all(...)` inside a behaviour that already has
+  `x, y` has to rename them: `for cell(x: x1, y: y1) in all(...)`.
   - This is only about variables. Patterns aren't values, so a variable and a
     pattern can have the same name: which one is meant depends on whether a
     value or a pattern goes there. In `<b>{name}</b>` either could, so there it's an error.
@@ -684,7 +719,7 @@ to build a state for it: the walks get there. `examples/tickets.spec` is written
   one. Walk `w` starts by trying case `(seed + w) mod n`, so consecutive walks start with
   every case in turn.
 - A behaviour has to hold **in every state where its `where` does**, not just on a fresh
-  page: `assert len(item(_, _, _)) == 2` after adding two items assumes the list was empty.
+  page: `assert len(item()) == 2` after adding two items assumes the list was empty.
 - A walk ends after its last step, or when no behaviour can happen.
 - The invariants are checked on page load and after every action.
 - **A failure is shrunk.** The first walk to find it is replayed without one of its steps,
@@ -752,4 +787,4 @@ None of this is part of the language.
 - A "not" for conditions.
 - Candidates from several `some(...)` clauses: today one has to read every
   parameter.
-- Values in the pattern after `for`, not just new names and `_`.
+- Values in the pattern after `for`, not just new names.

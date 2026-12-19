@@ -84,7 +84,7 @@ describe('patterns', () => {
   })
 
   test('_ needs a valid value', async () => {
-    const any = ['some(cell(x: 0, y: 0, _, _))']
+    const any = ['some(cell(x: 0, y: 0))']
     await holds(`<b data-x="0" data-y="0" data-state="init"></b>`, { no: any })
     await holds(cell(0, 0, 'init', 'maybe'), { no: any })
     await holds(cell(0, 0, 'exploded', 'false'), { no: any })
@@ -93,14 +93,35 @@ describe('patterns', () => {
 
   test('&: one element matches every part', async () => {
     await holds(cell(2, 0, 'init', 'false'), {
-      yes: ['some(cell(_, _, state: .init, _) & <any data-x={1..=3} />)'],
-      no: ['some(cell(_, _, state: .init, _) & <any data-x={3..=5} />)', 'some(cell(_, _, state: .open, _) & <any data-state="init" />)'],
+      yes: ['some(cell(state: .init) & <any data-x={1..=3} />)'],
+      no: ['some(cell(state: .init) & <any data-x={3..=5} />)', 'some(cell(state: .open) & <any data-state="init" />)'],
     })
     const both = 'some(<any><span /></any> & <div><i /></div>)'
     for (const page of ['<div><span></span><i></i></div>', '<div><i></i><span></span></div>']) await holds(page, { yes: [both] })
     for (const page of ['<div><i></i></div>', '<div><span></span></div>', '<p><span></span><i></i></p>']) await holds(page, { no: [both] })
   })
 })
+
+  test('|: an element matches if it matches any alternative, and counts once', async () => {
+    const page = cell(0, 0, 'open', 'false') + cell(1, 0, 'init', 'true') + cell(2, 1, 'flagged', 'true')
+    await holds(page, {
+      yes: ['len(cell(state: .open) | cell(mine: true)) == 3', 'len(cell(x: 1) | cell(y: 0)) == 2',
+        'some(<i /> | cell(state: .flagged))', 'none(<i /> | cell(state: .open, mine: true))',
+        'len(cell(y: 0) | cell(mine: true) & <any data-x="2" />) == 3',
+        'len((cell(x: 0) | cell(x: 1)) & cell(mine: true)) == 1',
+        'some(<body>{<i /> | cell(x: 2)}</body>)'],
+      no: ['some(<i /> | <u />)', 'len(cell(y: 0) | cell(y: 0)) == 4', 'some(<body>{<i /> | <u />}</body>)'],
+    })
+    await expect(/expected exactly 1 element matching <i \/> \| <u \/>, found 2/, '<i></i><u></u>', `behaviour b() { click <i /> | <u /> }`)
+    await expect('pass', '<i></i><b></b>', `behaviour b() { click <i /> | <u /> }`)
+  })
+
+  test('|: values are read through every alternative', async () => {
+    const P = `pattern either(x: nat, y: nat) is <a data-x={x} data-y={y} /> | <b data-x={x} />`
+    assert.deepEqual(await reads(`<a data-x="1" data-y="5"></a><b data-x="2"></b><b data-x="1"></b>`, 'x: nat', `<a data-x={x} data-y={5} /> | <b data-x={x} />`), [{ x: 1 }, { x: 2 }])
+    await expect('pass', `<a data-x="1" data-y="5"></a><b data-x="2"></b><i data-x="9"></i>`, `${P}
+      behaviour b() { assert len(for either(x: n) in all(either())) == 2 and none(for either(x: n) in all(either()) where n == 9) }`)
+  })
 
 describe('reading values', () => {
   test('are typed, distinct, and left out when not valid', async () => {
@@ -154,8 +175,8 @@ describe('reading values', () => {
 describe('conditions', () => {
   test('len', () =>
     holds(cell(0, 0, 'init', 'false') + cell(1, 0, 'init', 'true') + cell(2, 0, 'open', 'false'), {
-      yes: ['len(cell(_, _, state: .init, _)) == 8 - 2 * 3', 'len(cell(_, _, state: .flagged, _)) == 0', 'len(cell(_, _, state: .open, _)) == len(cell(_, _, _, mine: true))'],
-      no: ['len(cell(_, _, state: .init, _)) == 3', 'len(cell(_, _, state: .init, _)) == len(cell(_, _, _, mine: true))'],
+      yes: ['len(cell(state: .init)) == 8 - 2 * 3', 'len(cell(state: .flagged)) == 0', 'len(cell(state: .open)) == len(cell(mine: true))'],
+      no: ['len(cell(state: .init)) == 3', 'len(cell(state: .init)) == len(cell(mine: true))'],
     }))
 
   test('comparing values', () =>
@@ -172,65 +193,79 @@ describe('conditions', () => {
 
   test('for in a condition: the elements whose values pass its where', async () => {
     const page = cell(0, 0, 'open', 'false') + cell(1, 0, 'open', 'false') + cell(1, 1, 'init', 'false') + cell(2, 2, 'open', 'false')
-    const open = (where: string) => `for cell(x: a, y: b, _, _) in all(cell(_, _, state: .open, _)) where ${where}`
+    const open = (where: string) => `for cell(x: a, y: b) in all(cell(state: .open)) where ${where}`
     await holds(page, {
       yes: [`some(${open('a == b')})`, `len(${open('a == b')}) == 2`, `len(${open('(a, b) != (1, 0)')}) == len(${open('a == b')})`,
-        `len(for cell(x: a, _, _, _) in all(cell(_, _, _, _))) == 4`, `none(${open('none(around(x: a, y: b, state: .init, _))')})`,
-        `some(${open('some(cell(x: a, y: b + 1, _, _))')})`],
+        `len(for cell(x: a) in all(cell())) == 4`, `none(${open('none(around(x: a, y: b, state: .init))')})`,
+        `some(${open('some(cell(x: a, y: b + 1))')})`],
       no: [`some(${open('a == 2 and b == 0')})`, `none(${open('a == b')})`, `len(${open('a == b')}) == 3`,
-        `some(for cell(x: a, y: b, _, _) in all(cell(_, _, state: .init, _)) where a != b)`],
+        `some(for cell(x: a, y: b) in all(cell(state: .init)) where a != b)`],
     })
     await expect('pass', cell(0, 0, 'init', 'false') + cell(1, 0, 'init', 'false') + cell(2, 2, 'open', 'false'),
-      `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) and none(${open('(a, b) != (x, y)')}) { assert (x, y) == (2, 2) }`, 20)
+      `behaviour b(x: nat, y: nat) where some(cell(x, y)) and none(${open('(a, b) != (x, y)')}) { assert (x, y) == (2, 2) }`, 20)
     await expect(/doesn't fit/, cell(0, 0, 'open', 'false') + `<b data-state="open"></b>`,
-      `behaviour b() { assert some(for cell(x: a, _, _, _) in all(<any data-state="open" />)) }`)
+      `behaviour b() { assert some(for cell(x: a) in all(<any data-state="open" />)) }`)
+  })
+
+  test('for over a range in a condition: the numbers that pass its where', async () => {
+    const page = cell(0, 0, 'open', 'false') + cell(2, 0, 'open', 'false') + cell(3, 0, 'init', 'false')
+    const open = (r: string) => `for n in ${r} where some(cell(x: n, state: .open))`
+    await holds(page, {
+      yes: [`len(${open('0..=3')}) == 2`, `len(${open('0..3')}) == 2`, `len(${open('1..=3')}) == 1`, `none(${open('3..=9')})`, `none(${open('5..=2')})`,
+        `some(for n in 0..=3 where n == 3 and some(cell(x: n, state: .init)))`, `len(for n in 1..=9) == 9`, `len(for n in 2 * 2..2 + 3) == 1`,
+        `none(for n in 0..=3 where none(cell(x: n)) and n != 1)`],
+      no: [`some(${open('1..2')})`, `len(${open('0..=9')}) == 3`],
+    })
+    await expect('pass', page, `behaviour b(x: nat) where some(cell(x, state: .open)) and len(for n in 0..=x where some(cell(x: n))) == 1 {
+      assert x == 0 }`, 20)
+    await expect(/`n` is a nat, got -1/, page, `behaviour b(x: nat) where some(cell(x, state: .init)) { assert some(for n in x - 4..=x) }`)
   })
 
   test('a computed nat that is negative fails the run, if it is reached', async () => {
-    const b = (body: string) => `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init, _)) ${body}`
+    const b = (body: string) => `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init)) ${body}`
     const page = cell(0, 0, 'init', 'false')
     for (const body of [
-      `and none(cell(x: x - 1, y, _, _)) {}`,
-      `{ click cell(x: x - 1, y, _, _) }`,
-      `{ for cell(x: a, _, _, _) in all(cell(x: x - 1, y, _, _)) {} }`,
-      `{ for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where none(cell(x: a - 1, y, _, _)) {} }`,
+      `and none(cell(x: x - 1, y)) {}`,
+      `{ click cell(x: x - 1, y) }`,
+      `{ for cell(x: a) in all(cell(x: x - 1, y)) {} }`,
+      `{ for cell(x: a) in all(cell()) where none(cell(x: a - 1, y)) {} }`,
     ])
       await expect(/`x` is a nat, got -1/, page, b(body))
-    await expect('never', page, b(`and some(cell(x, y, state: .open, _)) and none(cell(x: x - 1, y, _, _)) {}`))
-    await expect('pass', page + cell(1, 0, 'open', 'false'), b(`{ assert none(cell(x: x + 5, y, _, _)) }`))
+    await expect('never', page, b(`and some(cell(x, y, state: .open)) and none(cell(x: x - 1, y)) {}`))
+    await expect('pass', page + cell(1, 0, 'open', 'false'), b(`{ assert none(cell(x: x + 5, y)) }`))
   })
 })
 
 describe('behaviours', () => {
   test('only start with values the whole where allows', async () => {
     const page = cell(0, 0, 'init', 'true') + cell(1, 0, 'init', 'false') + cell(5, 5, 'init', 'false')
-    await expect('pass', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init, _)) and none(around(x, y, _, mine: true)) { assert x == 5 and y == 5 }`)
-    await expect('never', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {}`)
-    await expect('never', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) and x == 9 {}`)
+    await expect('pass', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init)) and none(around(x, y, mine: true)) { assert x == 5 and y == 5 }`)
+    await expect('never', page, `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .open)) {}`)
+    await expect('never', page, `behaviour b(x: nat, y: nat) where some(cell(x, y)) and x == 9 {}`)
   })
 
-  const OPENED = `behaviour opened(x: nat, y: nat) where some(cell(x, y, state: .open, _)) {}`
-  const ANY = `(x: nat, y: nat) where some(cell(x, y, _, _))`
+  const OPENED = `behaviour opened(x: nat, y: nat) where some(cell(x, y, state: .open)) {}`
+  const ANY = `(x: nat, y: nat) where some(cell(x, y))`
 
   test('a call at the start adds its where, also in a match', async () => {
     const page = cell(0, 0, 'init', 'false') + cell(1, 0, 'open', 'false')
     await expect('pass', page, `${OPENED} behaviour b${ANY} { opened(x, y) assert x == 1 }`)
-    await expect('pass', page, `${OPENED} enum I { a } behaviour b(x: nat, y: nat, i: I) where some(cell(x, y, _, _)) { match i { .a { opened(x, y) } } assert x == 1 }`)
+    await expect('pass', page, `${OPENED} enum I { a } behaviour b(x: nat, y: nat, i: I) where some(cell(x, y)) { match i { .a { opened(x, y) } } assert x == 1 }`)
   })
 
   test(`a call whose where does not hold: before any action the step can't happen, and after one it fails`, async () => {
     const page = cell(0, 0, 'init', 'false')
     await expect('never', page, `${OPENED} behaviour b${ANY} { assert 1 == 1 opened(x, y) }`)
-    await expect(/the `where` of opened doesn't hold/, page, `${OPENED} behaviour b${ANY} { click cell(x, y, _, _) opened(x, y) }`)
+    await expect(/the `where` of opened doesn't hold/, page, `${OPENED} behaviour b${ANY} { click cell(x, y) opened(x, y) }`)
   })
 
   test('for: reads the page when reached, and its list stays as it was', async () => {
     const open = `<script>onclick = (e) => (e.target.dataset.state = 'open')</script>`
     await expect('pass', cell(0, 0, 'init', 'false') + cell(1, 0, 'init', 'false') + cell(9, 9, 'init', 'false') + open, `behaviour b() {
-      for cell(x, y, _, _) in all(cell(_, _, state: .init, _)) where y == 0 { click cell(x, y, _, _) }
-      assert len(cell(_, _, state: .init, _)) == 1
+      for cell(x, y) in all(cell(state: .init)) where y == 0 { click cell(x, y) }
+      assert len(cell(state: .init)) == 1
     }`)
-    await expect(/doesn't fit/, cell(0, 0, 'open', 'false') + `<b data-state="open"></b>`, `behaviour b() { for cell(x, _, _, _) in all(<any data-state="open" />) {} }`)
+    await expect(/doesn't fit/, cell(0, 0, 'open', 'false') + `<b data-state="open"></b>`, `behaviour b() { for cell(x) in all(<any data-state="open" />) {} }`)
   })
 
   test('every combination of enum inputs is run, and other inputs are generated', async () => {
@@ -279,7 +314,7 @@ describe('behaviours', () => {
 
   test('match runs the block for the case', async () =>
     void await expect('pass', cell(0, 0, 'open', 'true') + cell(1, 0, 'init', 'false'), `behaviour b() {
-      for cell(_, _, state, mine) in all(cell(_, _, _, _)) { match state { .init { assert mine == false } .open { assert mine == true } .flagged { assert 1 == 2 } } }
+      for cell(state, mine) in all(cell()) { match state { .init { assert mine == false } .open { assert mine == true } .flagged { assert 1 == 2 } } }
     }`))
 
   test('count as passed each time they get to the end, also when called', async () => {
@@ -295,12 +330,12 @@ describe('behaviours', () => {
   test('a failure says where it was, and with which values', async () => {
     const r = await expect(/^assert failed$/, cell(3, 4, 'open', 'false'), `behaviour b() { c() }
 behaviour c() {
-  for cell(x, y, _, _) in all(cell(_, _, _, _)) {
-    assert none(cell(x, y, _, _))
+  for cell(x, y) in all(cell()) {
+    assert none(cell(x, y))
   }
 }`)
-    assert.deepEqual(r.failures[0].where, { file: 'a.spec', line: 10, code: 'assert none(cell(x, y, _, _))' })
-    assert.deepEqual(r.failures[0].steps, [{ name: 'c', values: {} }, { name: 'for cell(x, y, _, _) in all(cell(_, _, _, _))', values: { x: 3, y: 4 } }])
+    assert.deepEqual(r.failures[0].where, { file: 'a.spec', line: 10, code: 'assert none(cell(x, y))' })
+    assert.deepEqual(r.failures[0].steps, [{ name: 'c', values: {} }, { name: 'for cell(x, y) in all(cell())', values: { x: 3, y: 4 } }])
   })
 })
 
@@ -328,10 +363,10 @@ describe('within', () => {
   test('conditions and for only look inside, and not at the element itself', async () => {
     await expect('pass', page, b(`within <any id="b" /> { assert len(<b />) == 2 and len(<b />) == len(<b />) and none(<b>1</b>) and none(<div />) } assert len(<b />) == 3`))
     const cells = `<p>${cell(1, 0, 'open', 'false')}</p>${cell(2, 0, 'open', 'false')}<b data-state="open"></b>`
-    await expect('pass', cells, b(`within <p /> { for cell(x, _, _, _) in all(<any data-state="open" />) where some(cell(x, _, _, _)) { assert x == 1 } }`), 20)
+    await expect('pass', cells, b(`within <p /> { for cell(x) in all(<any data-state="open" />) where some(cell(x)) { assert x == 1 } }`), 20)
     await expect('pass', cells, b(`within <p /> {
-      assert len(for cell(x: a, _, _, _) in all(cell(_, _, _, _))) == 1
-        and none(for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where some(cell(x: a + 1, _, _, _)))
+      assert len(for cell(x: a) in all(cell())) == 1
+        and none(for cell(x: a) in all(cell()) where some(cell(x: a + 1)))
     }`))
   })
 

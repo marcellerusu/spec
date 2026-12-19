@@ -23,7 +23,7 @@ pattern column(status: Status) is
   <any role="list" data-status={status} />
 
 pattern card_in(title: string, column: Status) is
-  column(status: column) & <any>{card(title, _, _, _)}</any>
+  column(status: column) & <any>{card(title)}</any>
 
 pattern input(name: Field) is
   <any role="textbox" data-field={name} />
@@ -38,26 +38,26 @@ pattern filter(assignee: string, active: bool) is
   <button aria-pressed={active}>{assignee}</button>
 
 invariant cards_are_in_their_column(title: string, status: Status)
-  where some(card(title, _, _, status))
+  where some(card(title, status))
 {
   assert some(card_in(title, column: status))
 }
 
 invariant card_titles_are_unique(title: string)
-  where some(card(title, _, _, _))
+  where some(card(title))
 {
-  assert len(card(title, _, _, _)) == 1
+  assert len(card(title)) == 1
 }
 
 invariant one_filter_per_assignee(assignee: string)
-  where some(card(_, _, assignee, _))
+  where some(card(assignee))
 {
-  assert len(filter(assignee, _)) == 1
+  assert len(filter(assignee)) == 1
 }
 
 invariant only_active_assignees_are_shown(assignee: string)
-  where some(card(_, _, assignee, _))
-    and some(filter(_, active: true))
+  where some(card(assignee))
+    and some(filter(active: true))
 {
   assert some(filter(assignee, active: true))
 }
@@ -65,20 +65,20 @@ invariant only_active_assignees_are_shown(assignee: string)
 invariant active_filters_show_their_cards(assignee: string)
   where some(filter(assignee, active: true))
 {
-  assert some(card(_, _, assignee, _))
+  assert some(card(assignee))
 }
 
 invariant no_active_filter_shows_every_card(assignee: string)
   where some(filter(assignee, active: false))
-    and none(filter(_, active: true))
+    and none(filter(active: true))
 {
-  assert some(card(_, _, assignee, _))
+  assert some(card(assignee))
 }
 
 behaviour create(title: string, description: string, assignee: string) {
   click <button>Create ticket</button>
   within <dialog open /> {
-    for field(_, value) in all(field(_, _)) {
+    for field(value) in all(field()) {
       assert value == ""
     }
     type title input(name: .title)
@@ -94,7 +94,7 @@ behaviour create_for_existing(
   title: string,
   description: string,
   assignee: string
-) where some(filter(assignee, _)) {
+) where some(filter(assignee)) {
   click <button>Create ticket</button>
   within <dialog open /> {
     type title input(name: .title)
@@ -107,15 +107,15 @@ behaviour create_for_existing(
 }
 
 behaviour move(title: string, to: Status)
-  where some(card(title, _, _, _))
+  where some(card(title))
 {
-  drag card(title, _, _, _) to column(status: to)
-  assert some(card(title, _, _, status: to))
+  drag card(title) to column(status: to)
+  assert some(card(title, status: to))
 }
 
 behaviour toggle_filter(assignee: string, active: bool)
   where some(filter(assignee, active))
 {
-  click filter(assignee, _)
+  click filter(assignee)
   assert none(filter(assignee, active))
 }

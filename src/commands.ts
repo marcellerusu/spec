@@ -1,7 +1,7 @@
 // What a spec compiles to: plain data, with nothing about how it's run.
 
 import fc from 'fast-check'
-import type { Kind, PNode } from './pattern.ts'
+import type { Kind, Pattern } from './pattern.ts'
 
 export type Where = { file: string; line: number; code: string }
 
@@ -11,15 +11,18 @@ export type Where = { file: string; line: number; code: string }
  * `for d in all(p) where cond` in a condition: the elements matching `node` (`list` and `read` together) for which
  * some way of reading their values through `read` passes `where`. Every element matching `list` has to fit `read`.
  */
-export type Filtered = { list: PNode; read: PNode; node: PNode; where: (b: Values) => Cond[]; at: Where }
+export type Filtered = { list: Pattern; read: Pattern; node: Pattern; where: (b: Values) => Cond[]; at: Where }
+/** `for n in lo..=hi where cond` in a condition: the conditions for each number in the range. It counts the numbers whose conditions all hold. */
+export type Numbers = { each: Cond[][] }
 /** What `some`, `none` and `len` count. */
-export type Matches = PNode | Filtered
+export type Matches = Pattern | Filtered | Numbers
 export const isFiltered = (m: Matches): m is Filtered => 'where' in m
+export const isNumbers = (m: Matches): m is Numbers => 'each' in m
 
 /** A yes/no question about the page. Evaluated by the interpreter when it's reached. */
 export type Cond =
   | { kind: 'some' | 'none'; node: Matches }
-  | { kind: 'fits'; node: PNode; read: PNode }
+  | { kind: 'fits'; node: Pattern; read: Pattern }
   | { kind: 'count'; l: Matches | number; r: Matches | number } // l == r, a pattern being how many elements match it
   | { kind: 'known'; ok: boolean } // a comparison of values, which doesn't depend on the page
   | { kind: 'invalid'; message: string; where: Where } // a value had the wrong type: fails the run when it's reached
@@ -29,13 +32,13 @@ export type Cond =
 export type Command =
   | { kind: 'assume'; cond: Cond; where: Where } // only at the start of a behaviour: the rest of its `where`
   | { kind: 'assert'; cond: Cond; message: string; where: Where }
-  | { kind: 'press'; name: 'click' | 'right click' | 'hover'; node: PNode; where: Where }
-  | { kind: 'drag'; node: PNode; to: PNode; where: Where }
-  | { kind: 'type'; text: string; node: PNode; where: Where } // replaces what's in the field
+  | { kind: 'press'; name: 'click' | 'right click' | 'hover'; node: Pattern; where: Where }
+  | { kind: 'drag'; node: Pattern; to: Pattern; where: Where }
+  | { kind: 'type'; text: string; node: Pattern; where: Where } // replaces what's in the field
   | { kind: 'keypress'; key: Key; where: Where }
-  | { kind: 'forAll'; node: PNode; body: (b: Values) => Command[]; where: Where; label: string }
+  | { kind: 'forAll'; node: Pattern; body: (b: Values) => Command[]; where: Where; label: string }
   | { kind: 'when'; cond: Cond; body: Command[]; where: Where }
-  | { kind: 'within'; node: PNode; body: Command[]; where: Where; label: string } // `body` only looks inside the one element matching `node`
+  | { kind: 'within'; node: Pattern; body: Command[]; where: Where; label: string } // `body` only looks inside the one element matching `node`
   | { kind: 'call'; behaviour: Behaviour; c: Values; where: Where }
 
 /** Values by name, for parameters or the names in a `for`. */
@@ -85,7 +88,7 @@ export type Behaviour = {
   /** its parameters in order, to write a call to it */
   params: { name: string; kind: Kind }[]
   /** lists the candidates on the page: its variables are the behaviour's values */
-  node: PNode
+  node: Pattern
   /** every combination of its enum inputs (one empty combination if it has none) */
   cases: Record<string, string>[]
   /** its other inputs: each run gets a random value for them */
@@ -93,7 +96,7 @@ export type Behaviour = {
   /** its inputs typed as a range: each value is a candidate, crossed with those from the page */
   enumerated: { name: string; values: number[] }[]
   /** `node` with its variables filled in */
-  apply(c: Values): PNode
+  apply(c: Values): Pattern
   build(c: Values): Command[]
 }
 
@@ -112,7 +115,7 @@ export function nameOf(b: Behaviour, c: Values): string {
 export type Invariant = {
   kind: 'invariant'
   name: string
-  node: PNode
+  node: Pattern
   /** `body` may only contain commands that read the page */
   build(c: Values): { guard: Cond[]; body: Command[] }
 }

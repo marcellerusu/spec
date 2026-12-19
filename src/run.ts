@@ -1,8 +1,8 @@
 // Runs a spec: walks of behaviours, one after another, each from a fresh app. This is the browser's side: `browser.ts` calls `runSpec`.
 
-import { generate, isFiltered, nameOf, type Behaviour, type Command, type Cond, type Filtered, type Invariant, type Matches, type Values, type Where } from './commands.ts'
+import { generate, isFiltered, isNumbers, nameOf, type Behaviour, type Command, type Cond, type Filtered, type Invariant, type Matches, type Values, type Where } from './commands.ts'
 import { compile } from './lang/compile.ts'
-import { display, type PNode } from './pattern.ts'
+import { display, type Pattern } from './pattern.ts'
 import * as app from './app.ts'
 import { elements, findAll, readings } from './dom.ts'
 
@@ -47,7 +47,7 @@ class Run {
   /** the invariant it's checking. A failure leaves this as it was */
   checking?: string
   /** the patterns of the `within`s it's in, outermost first */
-  scope: PNode[] = []
+  scope: Pattern[] = []
 
   /** `random` is where every choice comes from, so a seed repeats them */
   constructor(readonly app: app.App, readonly invariants: Invariant[], readonly passed: (name: string) => void, readonly random: () => number) {}
@@ -177,7 +177,11 @@ class Run {
   }
 
   holds(cond: Cond, root: () => ParentNode = () => this.app.doc): boolean {
-    const count = (m: Matches | number) => (typeof m === 'number' ? m : isFiltered(m) ? this.filtered(root(), m) : elements(root(), m).length)
+    const count = (m: Matches | number): number =>
+      typeof m === 'number' ? m
+      : isNumbers(m) ? m.each.filter((conds) => conds.every((cond) => this.holds(cond, root))).length
+      : isFiltered(m) ? this.filtered(root(), m)
+      : elements(root(), m).length
     switch (cond.kind) {
       case 'some':
         return count(cond.node) > 0
@@ -204,7 +208,7 @@ class Run {
   }
 
   /** The one element an action is for. */
-  only(node: PNode, where: Where): HTMLElement {
+  only(node: Pattern, where: Where): HTMLElement {
     return one(this.root(where), node, where)
   }
 
@@ -215,7 +219,7 @@ class Run {
   }
 }
 
-function one(root: ParentNode, node: PNode, where: Where, what = ''): HTMLElement {
+function one(root: ParentNode, node: Pattern, where: Where, what = ''): HTMLElement {
   const found = elements(root, node)
   if (found.length !== 1) throw new Failure(`${what}expected exactly 1 element matching ${display(node)}, found ${found.length}`, where)
   return found[0] as HTMLElement

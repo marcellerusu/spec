@@ -22,7 +22,7 @@ Write the simplest spec that's true, then tighten it through better invariants a
 - **Rules go in invariants.** If something holds in every state, write it once as an `invariant`, not as a guard in a `where` or an `assert` repeated in each behaviour. For example, titles are unique: one `invariant card_titles_are_unique`, and no `len(card(title, ...)) == 1` in `move`.
 - **A behaviour says one thing**: what the user does and what changes because of it. `move` drags a card and asserts it's in the new column. It doesn't recheck counts, other cards or other filters.
 - **A `where` is when the user can do it, not how to avoid trouble.** Don't add a `where` so the walk never reaches a state that would break an invariant, such as `where none(card(title, ...))` on `create`. If a walk breaks an invariant, the invariant caught a real problem.
-- **An action already checks its target.** `click`, `hover`, `type` and `drag` fail unless exactly one element matches, so `click option(assignee)` already says the option is there. Don't assert it first. Never stand in for it with a count like `len(option(_)) == len(filter(_, _))`, which passes with the wrong names anyway.
+- **An action already checks its target.** `click`, `hover`, `type` and `drag` fail unless exactly one element matches, so `click option(assignee)` already says the option is there. Don't assert it first. Never stand in for it with a count like `len(option()) == len(filter())`, which passes with the wrong names anyway.
 - **One behaviour per finished action.** Opening the form, filling it in and submitting it is one behaviour, `create`, that asserts what the submit changed. Not `open_form` and `pick_assignee` as separate steps.
 - **One behaviour for both directions.** When an action flips something, read it from the page and assert it's gone: `toggle_item` with `assert none(item(desc, checked))`, not `check_item` and `uncheck_item`.
 - **No scenarios.** A behaviour that only calls other behaviours (`flag_then_unflag`), or plays out a fixed sequence (`play_game`, `move_one_of_two`), checks nothing new: the walks already combine behaviours, in more orders. It also slows the run down.
@@ -77,17 +77,17 @@ pattern item(desc: string, checked: bool) is
   </any>
 
 invariant desc_is_unique(desc: string)
-  where some(item(desc, _))
+  where some(item(desc))
 {
-  assert len(item(desc, _)) == 1
+  assert len(item(desc)) == 1
 }
 
 invariant exactly_one_filter_active() {
-  assert len(filter(_, active: true)) == 1
+  assert len(filter(active: true)) == 1
 }
 
 behaviour apply_filter(kind: Filter) {
-  click filter(kind, _)
+  click filter(kind)
   assert some(filter(kind, active: true))
 }
 
@@ -100,17 +100,19 @@ behaviour add_item(text: string) {
 behaviour toggle_item(desc: string, checked: bool)
   where some(item(desc, checked))
 {
-  click item(desc, _)
+  click item(desc)
   assert none(item(desc, checked))
 }
 ```
 
-- Every parameter gets an argument, in order: `_` for any value, otherwise labelled, unless it's a variable with the parameter's name (`desc`).
+- Arguments have no positions: each is labelled (`checked: true`), or is a variable with the parameter's name (`desc`). Leave a parameter out for any value: `item(desc)`, `item()`.
 - A parameter that a `some(...)` in the `where` reads comes from the page. Any other is an input: every case of an enum, every value of a range type (`digit: 1..=9`), a random value for other types. Use a range for a value from a small fixed set that isn't on the page, like the digit missing from a row, instead of a pattern that only exists to list it.
 - `{desc}` is the whole text of its element, so that text needs an element of its own. In a text field, it's what's in it now, which can be `""`.
 - `click`, `hover` and `type` need exactly one match. So do both sides of `drag p to q`.
 - A pattern matches its outermost element, so `click <dialog><button /></dialog>` clicks the dialog. To act on something inside, use `within <dialog /> { click <button /> }`. The outer pattern has to keep matching until the block ends.
 - For "all", use `none` of the opposite, or `for ... in all(...)`. To say something about each match through its own values, use `none(for d in all(p) where ...)`.
+- `p | q` is every element matching either, each counted once: a cell's peers are `filled(row, ...) | filled(col, ...) | filled(band, stack, ...)`. Only what every alternative reads can be read back.
+- To count or check values the page doesn't list, go through a range: `len(for d in 1..=9 where none(peer(..., value: d))) == 1`, instead of a pattern that only exists to list them.
 - `toggle_item` reads `checked` from the page, and `assert none(item(desc, checked))` says it flipped, whichever way it was.
 
 ## Mistakes the compiler doesn't catch
@@ -121,4 +123,4 @@ behaviour toggle_item(desc: string, checked: bool)
 - **A behaviour that acts and then calls itself** never finishes. Use a `for` over the page.
 - **A pattern nothing uses** isn't checked.
 - **Values don't update after an action.** `checked` is still what was read: match the page again.
-- **A behaviour that assumes a fresh page** fails in a walk, e.g. `assert len(item(_)) == 2` after adding two, or a fixed `"milk"` that an earlier step already added. Put what it needs in its `where`.
+- **A behaviour that assumes a fresh page** fails in a walk, e.g. `assert len(item()) == 2` after adding two, or a fixed `"milk"` that an earlier step already added. Put what it needs in its `where`.

@@ -1,7 +1,7 @@
 // Reads the page: which elements match a pattern, and with which values.
 
 import type { Values } from './commands.ts'
-import type { Kind, PNode, Value } from './pattern.ts'
+import { readsOf, type Kind, type Pattern, type PNode, type Value } from './pattern.ts'
 
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
 
@@ -14,17 +14,26 @@ function typed(el: Element): string | undefined {
   return localName === 'textarea' || (localName === 'input' && TYPED.includes(type)) ? value : undefined
 }
 
-/** The elements inside `root` (the page, or an element) matching `node`. */
-export const elements = (root: ParentNode, node: PNode): Element[] =>
-  candidates(root, node).filter((el) => match(el, node, {}).length)
+/** The elements inside `root` (the page, or an element) matching `p`: each once, whichever alternatives it matches. */
+export const elements = (root: ParentNode, p: Pattern): Element[] =>
+  [...new Set(p.flatMap((node) => candidates(root, node).filter((el) => match(el, node, {}).length)))]
 
-/** For each element inside `root` matching `node`, every way its values can be read. */
-export const readings = (root: ParentNode, node: PNode): Values[][] =>
-  candidates(root, node).map((el) => match(el, node, {})).filter((ways) => ways.length)
+/** For each element inside `root` matching `p`, every way its values can be read, through any alternative. */
+export function readings(root: ParentNode, p: Pattern): Values[][] {
+  const ways = new Map<Element, Values[]>()
+  for (const node of p)
+    for (const el of candidates(root, node)) {
+      const found = match(el, node, {})
+      if (found.length) ways.set(el, [...(ways.get(el) ?? []), ...found])
+    }
+  return [...ways.values()]
+}
 
-/** The distinct values `node`'s variables have inside `root`. */
-export function findAll(root: ParentNode, node: PNode): Values[] {
-  const found = candidates(root, node).flatMap((el) => match(el, node, {}))
+/** The distinct values `p`'s variables have inside `root`: those every alternative reads. */
+export function findAll(root: ParentNode, p: Pattern): Values[] {
+  const names = readsOf(p)
+  const found = p.flatMap((node) => candidates(root, node).flatMap((el) => match(el, node, {})))
+    .map((values) => Object.fromEntries(names.map((name) => [name, values[name]])))
   return [...new Map(found.map((values) => [JSON.stringify(values), values])).values()]
 }
 
