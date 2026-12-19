@@ -16,15 +16,6 @@ pattern filled(row: nat, col: nat, band: nat, stack: nat, value: nat) is
 pattern empty(row: nat, col: nat, band: nat, stack: nat) is
   cell(row, col, band, stack) & <any data-empty />
 
-pattern candidate(row: nat, col: nat, band: nat, stack: nat, value: nat) is
-  <any
-    data-row={row}
-    data-col={col}
-    data-band={band}
-    data-stack={stack}
-    data-candidate={value}
-  />
-
 pattern peer(row: nat, col: nat, band: nat, stack: nat, value: nat) is
   filled(row, value) | filled(col, value) | filled(band, stack, value)
 
@@ -80,27 +71,11 @@ invariant digits_appear_once_per_unit(
   assert len(filled(band, stack, value)) == 1
 }
 
-invariant empty_cells_list_every_digit(row: nat, col: nat, band: nat, stack: nat)
-  where some(cell(row, col, band, stack))
-    and none(filled(row, col))
-{
-  assert len(
-    candidate(row, col, band, stack) & <any data-candidate={1..=9} />
-  ) == 9
-}
-
-invariant candidates_belong_to_an_empty_cell(row: nat, col: nat, value: nat)
-  where some(candidate(row, col, value))
-{
-  assert len(candidate(row, col, value)) == 1
-  assert none(filled(row, col))
-}
-
 invariant solved_board_is_full() where some(board(solved: true)) {
-  assert none(candidate())
+  assert none(empty())
 }
 
-invariant full_board_is_solved() where none(candidate()) {
+invariant full_board_is_solved() where none(empty()) {
   assert some(board(solved: true))
 }
 
