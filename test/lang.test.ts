@@ -232,6 +232,32 @@ describe('compile errors', () => {
     mistake('len(<b />) != 1', /expected "=="/)
   })
 
+  test('mistakes in tuples', () => {
+    const mistake = (cond: string, message: RegExp) => fails(`behaviour b(x: nat, y: nat) where some(cell(x, y, _, _)) { assert ${cond} }`, message)
+    mistake('(x, y) == x', /can't compare a tuple with a single value/)
+    mistake('(x, y) == (x, y, 1)', /can't compare tuples of different lengths: 2 and 3/)
+    mistake('(x, y) == (y, "1")', /can't compare different types: number and string/)
+    mistake('(x, .open) == (y, .open)', /needs a known enum type/)
+    mistake('(x,) == (y,)', /a tuple has at least two values/)
+    mistake('some(cell(x: (x, y), y, _, _))', /a tuple can only be compared/)
+    assert.doesNotThrow(() => compile(HEADER + `behaviour b(x: nat, y: nat, s: State) where some(cell(x, y, state: s, _)) and (x, s) != (y, .open) {}`))
+  })
+
+  test('mistakes in for, in a condition', () => {
+    const where = `(x: nat, y: nat) where some(cell(x, y, _, _))`
+    fails(`behaviour b${where} and none(for cell(x, _, _, _) in all(cell(_, _, _, _))) {}`, /`x` is already defined/)
+    fails(`behaviour b${where} and none(for cell(x: 1, _, _, _) in all(cell(_, _, _, _))) {}`, /each argument is a new name or _/)
+    fails(`behaviour b${where} and none(for around(x: a, _, _, _) in all(cell(_, _, _, _))) {}`, /`around` computes with its parameters/)
+    fails(`behaviour b${where} and none(for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where a == z) {}`, /unknown name `z`/)
+    fails(`behaviour b${where} { assert len(for cell(x: a, _, _, _) in all(cell(_, _, _, _)) where a == "1") == 1 }`, /can't compare different types/)
+    fails(`behaviour b${where} and none(for cell(x: a, _, _, _) in all(cell(_, _, _, _))) { click cell(x: a, y, _, _) }`, /unknown name `a`/)
+    fails(`invariant i(x: nat) where some(for cell(x: a, _, _, _) in all(cell(x, _, _, _))) {}`, /needs a `where some\(\.\.\.\)`/)
+    assert.doesNotThrow(() => compile(HEADER + `invariant i${where} {
+      assert len(for cell(x: a, y: b, _, _) in all(around(x, y, _, _)) where (a, b) != (x, y) and none(cell(x: a, y: b, state: .open, _)))
+        == len(for cell(x: c, _, _, _) in all(cell(_, _, _, mine: true)))
+    }`))
+  })
+
   test('invariants', () => {
     const where = `(x: nat, y: nat) where some(cell(x, y, _, _))`
     fails(`invariant i${where} { click cell(x, y, _, _) }`, /can only contain `assert`/)
@@ -263,6 +289,26 @@ describe('inputs and match', () => {
     assert.deepEqual(m.mix.generated, [{ name: 'on', type: 'bool' }, { name: 'text', type: 'string' }, { name: 'raw', type: 'rawstring' }, { name: 'n', type: 'nat' }])
     assert.deepEqual(m.mix.cases, [{ input: 'mouse' }, { input: 'key' }])
     assert.deepEqual(m.read.generated, [])
+  })
+
+  test('a range no some(...) reads is an input, with every value in it', () => {
+    const m = compile(HEADER + `
+      behaviour b(x: nat, y: nat, d: 1..=3, e: 0..2) ${W} {}
+      behaviour read(x: nat, y: nat) where some(cell(x, y, _, _)) {}`)
+    assert.deepEqual(m.b.enumerated, [{ name: 'd', values: [1, 2, 3] }, { name: 'e', values: [0, 1] }])
+    assert.deepEqual([m.b.cases, m.b.generated], [[{}], []])
+    assert.deepEqual(m.read.enumerated, [])
+  })
+
+  test('mistakes in range types', () => {
+    fails(`behaviour b(d: 3..3) {}`, /the range is empty/)
+    fails(`behaviour b(d: 4..=1) {}`, /the range is empty/)
+    fails(`behaviour b(d: 1.5..=3) {}`, /whole numbers/)
+    fails(`behaviour b(d: 1) {}`, /expected \.\. or \.\.= after 1/)
+    fails(`behaviour b(d: 1..=x) {}`, /expected a number, found "x"/)
+    fails(`pattern p(d: 1..=9) is <any data-d={d} />`, /a pattern's parameter can't be a range/)
+    fails(`invariant i(d: 1..=9) {}`, /takes every parameter \(d\)/)
+    assert.doesNotThrow(() => compile(HEADER + `invariant i(x: 1..=9, y: nat) where some(cell(x, y, _, _)) { assert x != 0 }`))
   })
 
   test('invariants have no inputs', () => {

@@ -19,6 +19,7 @@ export type Expr = Pos &
     | { k: 'call'; name: string; args: Arg[] }
     | { k: 'jsx'; el: Jsx }
     | { k: 'and'; parts: Expr[] } // p & q
+    | { k: 'tuple'; items: Expr[] } // (a, b): only compared
   )
 
 export type Arg = Pos & { label?: string; value: Expr }
@@ -29,12 +30,16 @@ export type Jsx = Pos & {
   children: Expr[] // patterns, and strings for text
 }
 
-export type Param = Pos & { name: string; type: string }
+/** `range`: the type was `lo..hi` or `lo..=hi`, a `nat` the runner tries each value of. Kept inclusive. */
+export type Param = Pos & { name: string; type: string; range?: { lo: number; hi: number } }
+
+/** What `some`, `none` and `len` look at: a pattern, or `for d in all(p) where cond` (the elements of `p` whose values pass). */
+export type Matches = Expr | (Pos & { k: 'for'; read: Expr; all: Expr; where: Cond[] })
 
 export type Cond = Pos &
   (
-    | { k: 'some' | 'none'; pattern: Expr }
-    | { k: 'count'; l: Expr; r: { k: 'len'; pattern: Expr } | { k: 'num'; e: Expr } } // len(l) == r
+    | { k: 'some' | 'none'; pattern: Matches }
+    | { k: 'count'; l: Matches; r: { k: 'len'; pattern: Matches } | { k: 'num'; e: Expr } } // len(l) == r
     | { k: 'compare'; op: '==' | '!='; l: Expr; r: Expr } // between values: nothing on the page is read
   )
 
@@ -135,7 +140,18 @@ export function parse(src: string): Decl[] {
     const line = peek().line
     const name = newName('a parameter name')
     eat(':')
-    return { name, type: ident('a type'), line }
+    if (peek().t !== 'num') return { name, type: ident('a type'), line }
+    const bound = () => {
+      const t = peek()
+      if (t.t !== 'num') err(`expected a number, found ${show(t)}`)
+      i++
+      return t.v as number
+    }
+    const lo = bound()
+    const op = maybe('..=') ?? maybe('..')
+    if (!op) err(`expected .. or ..= after ${lo}, e.g. ${name}: 1..=9`)
+    const hi = bound()
+    return { name, type: 'nat', range: { lo, hi: op!.v === '..=' ? hi : hi - 1 }, line }
   }
 
   function conds(): Cond[] {
@@ -162,9 +178,28 @@ export function parse(src: string): Decl[] {
     }
     i++
     eat('(')
-    const pattern = expr()
+    const pattern = matches(expr)
     eat(')')
     return { k: t.v as 'some' | 'none', pattern, line: t.line }
+  }
+
+  // a pattern, or `for d in all(p) where cond`, with no body: the elements of `p` whose values pass
+  function matches(pattern: () => Expr): Matches {
+    const line = peek().line
+    if (!maybe('for')) return pattern()
+    const { read, all, where } = forHead()
+    return { k: 'for', read, all, where, line }
+  }
+
+  // `d in all(p) where cond`, after `for`
+  function forHead() {
+    const read = expr()
+    eat('in')
+    eat('all')
+    eat('(')
+    const all = expr()
+    eat(')')
+    return { read, all, where: maybe('where') ? conds() : [] }
   }
 
   const startsValue = (t: Token) =>
@@ -172,10 +207,10 @@ export function parse(src: string): Decl[] {
     (t.t === 'punct' && ['.', '(', '-'].includes(t.v)) ||
     (t.t === 'ident' && (!KEYWORDS.has(t.v) || ['true', 'false', '_'].includes(t.v)))
 
-  function len(): Expr | undefined {
+  function len(): Matches | undefined {
     if (!(is('len') && is('(', 1))) return
     i += 2
-    const pattern = patternOnly(expr)
+    const pattern = matches(() => patternOnly(expr))
     eat(')')
     return pattern
   }
@@ -214,16 +249,7 @@ export function parse(src: string): Decl[] {
       return { k: 'keypress', key: ident('a key'), line }
     }
     if (maybe('assert')) return { k: 'assert', conds: conds(), line }
-    if (maybe('for')) {
-      const read = expr()
-      eat('in')
-      eat('all')
-      eat('(')
-      const all = expr()
-      eat(')')
-      const where = maybe('where') ? conds() : []
-      return { k: 'for', read, all, where, body: block(), line }
-    }
+    if (maybe('for')) return { k: 'for', ...forHead(), body: block(), line }
     if (maybe('within')) return { k: 'within', pattern: expr(), body: block(), line }
     if (maybe('match')) {
       const name = newName('the name of an enum value')
@@ -315,8 +341,10 @@ export function parse(src: string): Decl[] {
     if (is('<')) return { k: 'jsx', el: jsx(), line }
     if (maybe('(')) {
       const e = expr()
-      eat(')')
-      return e
+      if (!maybe(',')) return eat(')'), e
+      const items = [e, ...list(')', expr)]
+      if (items.length < 2) err(`a tuple has at least two values: (a, b)`, t)
+      return { k: 'tuple', items, line }
     }
     if (maybe('.')) return { k: 'case', name: ident('an enum case'), line }
     if (t.t === 'ident') {

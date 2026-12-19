@@ -10,7 +10,8 @@
 /** The type of a parameter (an enum carries its cases). */
 export type Kind = 'nat' | 'bool' | 'string' | 'enum'
 
-export type Var = { $var: string; kind: Kind; cases?: string[] }
+/** `range`: a `nat` parameter typed `lo..=hi` only reads values in it. */
+export type Var = { $var: string; kind: Kind; cases?: string[]; range?: { lo: number; hi: number } }
 /** `lo..hi`, or `lo..=hi` when it's inclusive. */
 export type Range = { $range: { lo: number; hi: number; inclusive: boolean } }
 /** `_`: any value of the type, which must be present and valid, and isn't read back. */

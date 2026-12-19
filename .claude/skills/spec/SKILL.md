@@ -106,11 +106,11 @@ behaviour toggle_item(desc: string, checked: bool)
 ```
 
 - Every parameter gets an argument, in order: `_` for any value, otherwise labelled, unless it's a variable with the parameter's name (`desc`).
-- A parameter that a `some(...)` in the `where` reads comes from the page. Any other is an input: every case of an enum, a random value for other types.
+- A parameter that a `some(...)` in the `where` reads comes from the page. Any other is an input: every case of an enum, every value of a range type (`digit: 1..=9`), a random value for other types. Use a range for a value from a small fixed set that isn't on the page, like the digit missing from a row, instead of a pattern that only exists to list it.
 - `{desc}` is the whole text of its element, so that text needs an element of its own. In a text field, it's what's in it now, which can be `""`.
 - `click`, `hover` and `type` need exactly one match. So do both sides of `drag p to q`.
 - A pattern matches its outermost element, so `click <dialog><button /></dialog>` clicks the dialog. To act on something inside, use `within <dialog /> { click <button /> }`. The outer pattern has to keep matching until the block ends.
-- For "all", use `none` of the opposite, or `for ... in all(...)`.
+- For "all", use `none` of the opposite, or `for ... in all(...)`. To say something about each match through its own values, use `none(for d in all(p) where ...)`.
 - `toggle_item` reads `checked` from the page, and `assert none(item(desc, checked))` says it flipped, whichever way it was.
 
 ## Mistakes the compiler doesn't catch

@@ -1,10 +1,10 @@
 // Runs a spec: walks of behaviours, one after another, each from a fresh app. This is the browser's side: `browser.ts` calls `runSpec`.
 
-import { generate, nameOf, type Behaviour, type Command, type Cond, type Invariant, type Values, type Where } from './commands.ts'
+import { generate, isFiltered, nameOf, type Behaviour, type Command, type Cond, type Filtered, type Invariant, type Matches, type Values, type Where } from './commands.ts'
 import { compile } from './lang/compile.ts'
 import { display, type PNode } from './pattern.ts'
 import * as app from './app.ts'
-import { elements, findAll } from './dom.ts'
+import { elements, findAll, readings } from './dom.ts'
 
 /** What happened to an invariant, or to a behaviour with one combination of its enum inputs. */
 export type Result = {
@@ -54,7 +54,9 @@ class Run {
 
   /** Runs `s` as a step, with values from the page picked at random from those its `where` allows. */
   start(s: WalkStep, inputs: Values): Outcome {
-    for (const found of shuffle(findAll(this.app.doc, s.b.node), this.random)) {
+    const ranges = s.b.enumerated.reduce<Values[]>((all, { name, values }) => all.flatMap((c) => values.map((v) => ({ ...c, [name]: v }))), [{}])
+    const candidates = findAll(this.app.doc, s.b.node).flatMap((found) => ranges.map((r) => ({ ...found, ...r })))
+    for (const found of shuffle(candidates, this.random)) {
       // first: if checking its `where` fails (a computed nat was negative), the step has the values that did it
       s.values = { ...found, ...inputs, ...generate(s.b.generated, this.random) }
       if (this.allows(s.b, s.values)) return this.step(s)
@@ -175,7 +177,7 @@ class Run {
   }
 
   holds(cond: Cond, root: () => ParentNode = () => this.app.doc): boolean {
-    const count = (p: PNode | number) => (typeof p === 'number' ? p : elements(root(), p).length)
+    const count = (m: Matches | number) => (typeof m === 'number' ? m : isFiltered(m) ? this.filtered(root(), m) : elements(root(), m).length)
     switch (cond.kind) {
       case 'some':
         return count(cond.node) > 0
@@ -192,6 +194,13 @@ class Run {
       case 'invalid':
         throw new Failure(cond.message, cond.where)
     }
+  }
+
+  /** How many elements `for d in all(p) where cond` has: those with a way of reading `d` that passes `cond`. */
+  filtered(root: ParentNode, f: Filtered): number {
+    const read = new Set(elements(root, f.read))
+    if (!elements(root, f.list).every((el) => read.has(el))) throw new Failure(`an element in all(...) doesn't fit ${display(f.read)}`, f.at)
+    return readings(root, f.node).filter((ways) => ways.some((values) => f.where(values).every((cond) => this.holds(cond, () => root)))).length
   }
 
   /** The one element an action is for. */

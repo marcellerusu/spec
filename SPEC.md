@@ -105,6 +105,12 @@ value that doesn't convert doesn't match.
   - If the possible values are known, prefer an enum: its cases are checked.
   - `rawstring` is a `string` whose generated [inputs](#inputs) are random printable ASCII
     instead of words. It can find an app that doesn't escape its HTML.
+- A range of whole numbers, `1..=9` or `0..9`: a `nat` that is one of them. Only a
+  behaviour's or an invariant's parameter can have one.
+  - Read from the page, a value outside it doesn't convert.
+  - As an [input](#inputs), the runner tries every value in it.
+  - Called with a value outside it, the behaviour [can't happen](#calling-a-behaviour).
+  - An empty range (`3..3`) is an error: it has no values.
 - `enum`: see below.
 
 ### Enums
@@ -157,8 +163,8 @@ A JSX-like literal is **data**: a description of one element.
     - An empty range (`3..3`, `4..0`) never matches. It isn't an error.
   - An attribute that isn't a valid number (empty, `"abc"`) never matches a
     number or a range.
-- Ranges only appear as attribute values. They are never passed as arguments
-  to a pattern, so a `nat` parameter always holds a `nat`.
+- Ranges only appear as attribute values, and as [types](#types). They are never passed as
+  arguments to a pattern, so a `nat` parameter always holds a `nat`.
 - **Children** are other literals, text, or a pattern or a variable in braces:
   `<div>{cell(x, y, _, _)}</div>`, `<b>{desc}</b>`.
   - **Nesting means descendant, not direct child.** `<a><b/></a>` matches
@@ -332,7 +338,35 @@ a behaviour's values come from, and the names in a `for`.
   - Only values can be compared, not patterns, ranges or `_`.
   - It's about the values a step already has. It doesn't read the page again, so after
     an action, `checked` is still what it was when it was read.
+  - **Tuples** compare several values at once: `(x1, y1) != (x, y)` says "another cell".
+    `==` holds when every position is equal, `!=` when any differs. Both sides have the
+    same length, and each position is compared as above. A tuple can only be compared.
 - `cond and cond`.
+
+### `for` in a condition
+
+`some`, `none` and `len` can take a `for` without a block: the elements of `all(p)` whose
+values, read through `d`, pass its `where`.
+
+```
+none(
+  for cell(x: x1, y: y1, _, _) in all(around(x, y, state: .init, _))
+    where (x1, y1) != (x, y)
+      and none(around(x: x1, y: y1, _, mine: true))
+)
+```
+
+"No other unopened cell around `x, y` has no mines around it." The `where` is about each element
+in turn, through its own names, so it can say something about other elements of the page.
+
+- `d` and `all(p)` follow the rules of [the statement](#for--in-all): `d` is a pattern call
+  with only new names and `_`, and every element of `all(p)` has to fit it, or the spec fails
+  at that line.
+- The new names only exist in its `where`.
+- `len` counts **elements**, like `len(p)`, not distinct values: an element counts once if any
+  way of reading it passes.
+- It looks where the condition does: inside a `within`, only inside, and so does its `where`.
+- It never lists a behaviour's candidates: its names are its own.
 
 Conditions about patterns are checked against the live page when they're reached.
 
@@ -396,6 +430,18 @@ page, and `input` is an input.
 - **An enum: every case**, each as if it were its own behaviour, with its own
   steps and its own line in the report (`toggle_flag(input: .spacebar)`). Several enums run
   in every combination. It's for saying the same thing about several ways of doing it.
+- **A range: every value in it**, crossed with the values from the page. The rest of
+  `where` keeps those that pass, and one is picked at random, so a behaviour can name a
+  value that isn't on the page:
+
+  ```
+  behaviour full_house_within_col(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
+    where some(empty(row, col, band, stack))
+      and len(empty(_, col, _, _)) == 1
+      and none(filled(_, col, _, _, value))
+  ```
+
+  Unlike an enum, it's one behaviour with one line in the report.
 - **A `string`, `nat` or `bool`: a random value for each step.** It's for saying
   something about any value, e.g. what a user types:
 
@@ -605,7 +651,8 @@ invariant cells_are_unique(x: nat, y: nat)
 
 - **New names are made in exactly two places:**
   - pattern, behaviour and invariant parameters,
-  - the names in the pattern on the left of a `for ... in`.
+  - the names in the pattern on the left of a `for ... in`, as a statement or in a
+    [condition](#for-in-a-condition).
 - **Everywhere else, a name is a use.** `cell(x: x1, y: y1, _, _)` means the cell
   at the existing `x1, y1`. A name that hasn't been made yet is an error.
 - **Reusing a name that's already in scope (shadowing) is an error.**

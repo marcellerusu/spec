@@ -6,9 +6,9 @@
 // labels, types and expressions are reported before anything runs.
 
 import { display, isVar, varsOf, type Any, type Kind, type PNode, type Range, type Text, type Value, type Var } from '../pattern.ts'
-import { isKey, KEYS, type Behaviour, type Generated, type Invariant, type Command, type Cond, type Where } from '../commands.ts'
+import { isKey, KEYS, type Behaviour, type Generated, type Invariant, type Command, type Cond, type Matches, type Where } from '../commands.ts'
 import { SpecSyntaxError } from './lexer.ts'
-import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Param, type Stmt } from './parser.ts'
+import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Matches as MatchesAst, type Param, type Stmt } from './parser.ts'
 
 export class SpecError extends Error {
   constructor(message: string, readonly line: number) {
@@ -86,6 +86,8 @@ class Compiler {
       const seen = new Set<string>()
       for (const p of d.params) {
         if (seen.has(p.name)) throw new SpecError(`parameter \`${p.name}\` is declared twice`, p.line)
+        if (p.range && d.k === 'pattern')
+          throw new SpecError(`\`${p.name}\`: a pattern's parameter can't be a range. Narrow it where it's used, e.g. p & <any data-x={1..=9} />`, p.line)
         seen.add(p.name)
         this.kind(p)
       }
@@ -101,7 +103,13 @@ class Compiler {
 
   // ---- types ----------------------------------------------------------------
 
-  kind(p: Param): { kind: Kind; cases?: string[] } {
+  kind(p: Param): { kind: Kind; cases?: string[]; range?: { lo: number; hi: number } } {
+    if (p.range) {
+      const { lo, hi } = p.range
+      if (!Number.isInteger(lo) || !Number.isInteger(hi)) throw new SpecError(`\`${p.name}\`: a range type's bounds are whole numbers`, p.line)
+      if (lo > hi) throw new SpecError(`\`${p.name}\`: the range is empty, so it has no values`, p.line)
+      return { kind: 'nat', range: p.range }
+    }
     if (p.type === 'nat' || p.type === 'bool' || p.type === 'string') return { kind: p.type }
     if (p.type === 'rawstring') return { kind: 'string' } // only generated differently
     const e = this.enums.get(p.type)
@@ -112,8 +120,8 @@ class Compiler {
   standIns(params: Param[]): Record<string, unknown> {
     return Object.fromEntries(
       params.map((p) => {
-        const { kind, cases } = this.kind(p)
-        return [p.name, kind === 'nat' ? 0 : kind === 'bool' ? false : kind === 'string' ? '' : cases![0]]
+        const { kind, cases, range } = this.kind(p)
+        return [p.name, range ? range.lo : kind === 'nat' ? 0 : kind === 'bool' ? false : kind === 'string' ? '' : cases![0]]
       }),
     )
   }
@@ -196,6 +204,8 @@ class Compiler {
         return { pattern: this.jsx(e.el, vars) }
       case 'and':
         return { pattern: this.and(e.parts, vars, e.line) }
+      case 'tuple':
+        throw new SpecError(`a tuple can only be compared: (a, b) == (c, d)`, e.line)
     }
   }
 
@@ -290,9 +300,10 @@ class Compiler {
   candidates(d: BehaviourDecl) {
     // each `some(...)` in `where`, and the parameters its pattern reads
     const asVars = new Map<string, Val>(d.params.map((p) => [p.name, { $var: p.name, ...this.kind(p) }]))
-    const somes: { cond: CondAst & { k: 'some' | 'none' }; node: PNode; read: Set<string> }[] = []
+    // (not a `some(for ...)`: its names are its own)
+    const somes: { cond: CondAst; pattern: Expr; node: PNode; read: Set<string> }[] = []
     for (const c of d.where) {
-      if (c.k !== 'some') continue
+      if (c.k !== 'some' || c.pattern.k === 'for') continue
       let n: PNode
       try {
         n = this.pattern(c.pattern, asVars)
@@ -300,7 +311,7 @@ class Compiler {
         if (e instanceof SpecError && e.message.startsWith('a value read from the page')) continue
         throw e
       }
-      somes.push({ cond: c, node: n, read: new Set(varsOf(n).map((v) => v.$var)) })
+      somes.push({ cond: c, pattern: c.pattern, node: n, read: new Set(varsOf(n).map((v) => v.$var)) })
     }
     // one that none of them reads is an input: the runner tries each case of an enum, and
     // generates a value of any other type. (an invariant is about the page, so it has no inputs)
@@ -319,13 +330,17 @@ class Compiler {
       (all, p) => all.flatMap((c) => this.enums.get(p.type)!.cases.map((name) => ({ ...c, [p.name]: name }))),
       [{}],
     )
-    const generated = inputs.filter((p) => !this.enums.has(p.type)).map((p) => ({ name: p.name, type: p.type }) as Generated)
+    const generated = inputs.filter((p) => !this.enums.has(p.type) && !p.range).map((p) => ({ name: p.name, type: p.type }) as Generated)
+    // a range: every value in it, as candidates
+    const enumerated = inputs.flatMap(({ name, range }) =>
+      range ? [{ name, values: Array.from({ length: range.hi - range.lo + 1 }, (_, i) => range.lo + i) }] : [],
+    )
     const node: PNode = found?.node ?? { tags: [], attrs: [], texts: [], children: [] }
-    return { source: found?.cond, node, scope, cases, generated }
+    return { source: found?.cond, read: found?.pattern, node, scope, cases, generated, enumerated }
   }
 
   behaviour(d: BehaviourDecl): Behaviour {
-    const { source, node, scope, cases, generated } = this.candidates(d)
+    const { source, read, node, scope, cases, generated, enumerated } = this.candidates(d)
     return {
       kind: 'behaviour',
       name: d.name,
@@ -333,13 +348,21 @@ class Compiler {
       node,
       cases,
       generated,
-      apply: (c) => (source ? this.pattern(source.pattern, scope(c)) : node),
+      enumerated,
+      apply: (c) => (read ? this.pattern(read, scope(c)) : node),
       build: (c) => {
         const s = scope(c)
+        // a caller's value can be outside a range type: then the behaviour can't happen with it
+        const inRange: Command[] = d.params.flatMap(({ name, range, line }) => {
+          const v = s.get(name)
+          return range && typeof v === 'number'
+            ? [{ kind: 'assume', cond: { kind: 'known', ok: v >= range.lo && v <= range.hi }, where: this.where(line) } as Command]
+            : []
+        })
         const guard: Command[] = d.where
           .filter((w) => w !== source)
           .map((w) => ({ kind: 'assume', cond: this.cond(w, s), where: this.where(w.line) }))
-        return [...guard, ...this.block(d.body, s)]
+        return [...inRange, ...guard, ...this.block(d.body, s)]
       },
     }
   }
@@ -391,16 +414,32 @@ class Compiler {
 
   condOf(c: CondAst, vars: Scope): Cond {
     if (c.k === 'compare') return { kind: 'known', ok: this.equal(c.l, c.r, vars, c.line) === (c.op === '==') }
-    if (c.k !== 'count') return { kind: c.k, node: this.pattern(c.pattern, vars) }
-    const l = this.pattern(c.l, vars)
-    if (c.r.k === 'len') return { kind: 'count', l, r: this.pattern(c.r.pattern, vars) }
+    if (c.k !== 'count') return { kind: c.k, node: this.matches(c.pattern, vars) }
+    const l = this.matches(c.l, vars)
+    if (c.r.k === 'len') return { kind: 'count', l, r: this.matches(c.r.pattern, vars) }
     const r = this.expr(c.r.e, vars)
     if (typeof r !== 'number') throw new SpecError(`len(...) can only be compared to a number or another len(...), got ${this.describe(r)}`, c.line)
     return { kind: 'count', l, r }
   }
 
+  // a pattern, or `for d in all(p) where cond`: the elements of `p` whose values, read through `d`, pass
+  matches(m: MatchesAst, vars: Scope): Matches {
+    if (m.k !== 'for') return this.pattern(m, vars)
+    const list = this.pattern(m.all, vars)
+    const { read, node, binders, bind } = this.reading(m.read, list, vars)
+    const where = (b: Record<string, unknown>) => m.where.map((c) => this.cond(c, bind(b)))
+    if (this.dry) where(this.standIns(binders))
+    return { list, read, node, where, at: this.where(m.line) }
+  }
+
   // values are known by the time a condition is built, so comparing them doesn't need the page
   equal(le: Expr, re: Expr, vars: Scope, line: number): boolean {
+    // (a, b) == (c, d): every position is equal. Each one is compared, so its types are checked
+    if (le.k === 'tuple' || re.k === 'tuple') {
+      if (le.k !== 'tuple' || re.k !== 'tuple') throw new SpecError(`can't compare a tuple with a single value`, line)
+      if (le.items.length !== re.items.length) throw new SpecError(`can't compare tuples of different lengths: ${le.items.length} and ${re.items.length}`, line)
+      return le.items.map((l, i) => this.equal(l, re.items[i], vars, line)).every(Boolean)
+    }
     // `.open` gets its enum from the other side
     const shorthand = (e: Expr) => e.k === 'case' && !e.type
     const side = (e: Expr, other?: Val) =>
@@ -487,9 +526,19 @@ class Compiler {
   // `for d in all(p) where cond { ... }`: the body runs for each element, with the values read through `d`
   forIn(st: Stmt & { k: 'for' }, s: Scope, where: Where): Command[] {
     const list = this.pattern(st.all, s)
+    const { read, node, binders, bind } = this.reading(st.read, list, s)
+    const fits: Command = { kind: 'assert', cond: { kind: 'fits', node: list, read }, message: `an element in all(...) doesn't fit ${display(read)}`, where }
+    const body = (b: Record<string, unknown>): Command[] => {
+      const inner = bind(b)
+      return this.guarded(st.where, inner, this.block(st.body, inner))
+    }
+    if (this.dry) body(this.standIns(binders))
+    return [fits, { kind: 'forAll', node, body, where, label: this.label(where) }]
+  }
 
-    // the pattern after `for`: only new names and _
-    const r = st.read
+  // `d` in `for d in all(p)`, a pattern call with only new names and _: what it reads, `p` and `d` together as one
+  // element, the new names, and a copy of the scope with them filled in
+  reading(r: Expr, list: PNode, s: Scope) {
     if (r.k !== 'call') throw new SpecError(`expected a pattern call after \`for\`, e.g. for cell(x: x1, y: y1, _, _) in ...`, r.line)
     const d = this.patterns.get(r.name)
     if (!d) throw new SpecError(`unknown pattern \`${r.name}\``, r.line)
@@ -513,20 +562,12 @@ class Compiler {
         throw new SpecError(`\`${r.name}\` computes with its parameters, so it can't read values back: read through a pattern that puts each parameter straight into an attribute or text`, r.line)
       throw e
     }
-
     const node: PNode = { tags: [...list.tags, ...read.tags], attrs: [...list.attrs, ...read.attrs], texts: [...list.texts, ...read.texts], children: [...list.children, ...read.children] }
-    const fits: Command = { kind: 'assert', cond: { kind: 'fits', node: list, read }, message: `an element in all(...) doesn't fit ${display(read)}`, where }
-    // a copy of the scope with the new names filled in
     const bind = (b: Record<string, unknown>): Scope => {
       const vars = new Map(s)
       for (const p of binders) vars.set(p.name, this.fromPage(p, b[p.name]))
       return vars
     }
-    const body = (b: Record<string, unknown>): Command[] => {
-      const inner = bind(b)
-      return this.guarded(st.where, inner, this.block(st.body, inner))
-    }
-    if (this.dry) body(this.standIns(binders))
-    return [fits, { kind: 'forAll', node, body, where, label: this.label(where) }]
+    return { read, node, binders, bind }
   }
 }

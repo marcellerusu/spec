@@ -18,6 +18,10 @@ function typed(el: Element): string | undefined {
 export const elements = (root: ParentNode, node: PNode): Element[] =>
   candidates(root, node).filter((el) => match(el, node, {}).length)
 
+/** For each element inside `root` matching `node`, every way its values can be read. */
+export const readings = (root: ParentNode, node: PNode): Values[][] =>
+  candidates(root, node).map((el) => match(el, node, {})).filter((ways) => ways.length)
+
 /** The distinct values `node`'s variables have inside `root`. */
 export function findAll(root: ParentNode, node: PNode): Values[] {
   const found = candidates(root, node).flatMap((el) => match(el, node, {}))
@@ -104,10 +108,12 @@ function fits(actual: string, value: Value, values: Values, isText = false): boo
     return n !== undefined && n >= lo && (inclusive ? n <= hi : n < hi)
   }
   const v = convert(actual, value.kind, value.cases)
-  if (v === undefined) return false
+  if (v === undefined || (value.range && !inRange(v as number, value.range))) return false
   const known = (values[value.$var] ??= v)
   return (isText && typeof known === 'string' ? squash(known) : known) === v
 }
+
+const inRange = (n: number, { lo, hi }: { lo: number; hi: number }) => n >= lo && n <= hi
 
 const number = (s: string) => (/^-?\d+(\.\d+)?$/.test(s) ? Number(s) : undefined)
 

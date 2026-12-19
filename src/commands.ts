@@ -7,11 +7,20 @@ export type Where = { file: string; line: number; code: string }
 
 // ---- conditions (data) ------------------------------------------------------
 
+/**
+ * `for d in all(p) where cond` in a condition: the elements matching `node` (`list` and `read` together) for which
+ * some way of reading their values through `read` passes `where`. Every element matching `list` has to fit `read`.
+ */
+export type Filtered = { list: PNode; read: PNode; node: PNode; where: (b: Values) => Cond[]; at: Where }
+/** What `some`, `none` and `len` count. */
+export type Matches = PNode | Filtered
+export const isFiltered = (m: Matches): m is Filtered => 'where' in m
+
 /** A yes/no question about the page. Evaluated by the interpreter when it's reached. */
 export type Cond =
-  | { kind: 'some' | 'none'; node: PNode }
+  | { kind: 'some' | 'none'; node: Matches }
   | { kind: 'fits'; node: PNode; read: PNode }
-  | { kind: 'count'; l: PNode | number; r: PNode | number } // l == r, a pattern being how many elements match it
+  | { kind: 'count'; l: Matches | number; r: Matches | number } // l == r, a pattern being how many elements match it
   | { kind: 'known'; ok: boolean } // a comparison of values, which doesn't depend on the page
   | { kind: 'invalid'; message: string; where: Where } // a value had the wrong type: fails the run when it's reached
 
@@ -81,6 +90,8 @@ export type Behaviour = {
   cases: Record<string, string>[]
   /** its other inputs: each run gets a random value for them */
   generated: Generated[]
+  /** its inputs typed as a range: each value is a candidate, crossed with those from the page */
+  enumerated: { name: string; values: number[] }[]
   /** `node` with its variables filled in */
   apply(c: Values): PNode
   build(c: Values): Command[]
