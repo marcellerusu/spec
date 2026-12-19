@@ -38,6 +38,30 @@ const merge = (a: PNode, b: PNode): PNode =>
 const product = (start: PNode, parts: Pattern[], join: (a: PNode, b: PNode) => PNode): Pattern =>
   parts.reduce<Pattern>((ways, alts) => ways.flatMap((way) => alts.map((alt) => join(way, alt))), [start])
 
+// the names a piece of syntax uses, found once for each piece
+const namesIn = new WeakMap<object, string[]>()
+function namesOf(ast: object): string[] {
+  let found = namesIn.get(ast)
+  if (!found) {
+    const all = new Set<string>()
+    const walk = (x: unknown) => {
+      if (Array.isArray(x)) x.forEach(walk)
+      else if (isObj(x)) {
+        if (x.k === 'name') all.add(x.name as string)
+        Object.values(x).forEach(walk)
+      }
+    }
+    walk(ast)
+    namesIn.set(ast, (found = [...all]))
+  }
+  return found
+}
+const ids = new WeakMap<object, number>()
+let lastId = 0
+const idOf = (ast: object) => ids.get(ast) ?? (ids.set(ast, ++lastId), lastId)
+// what a piece of syntax compiles to depends only on it and the values of the names it uses
+const keyOf = (ast: object, vars: Map<string, Val>) => `${idOf(ast)} ${JSON.stringify(namesOf(ast).map((n) => vars.get(n) ?? null))}`
+
 type EnumDecl = Decl & { k: 'enum' }
 type PatternDecl = Decl & { k: 'pattern' }
 type BehaviourDecl = Decl & { k: 'behaviour' | 'invariant' }
@@ -68,6 +92,9 @@ class Compiler {
   behaviours = new Map<string, Behaviour>()
   invariants = new Map<string, Invariant>()
   dry = false
+  // what each piece of syntax compiled to, by its key
+  compiledPatterns = new Map<string, Pattern>()
+  compiledConds = new Map<string, Cond>()
 
   constructor(
     readonly ast: Decl[],
@@ -104,7 +131,12 @@ class Compiler {
       if (d.k === 'invariant') this.invariants.set(d.name, this.invariant(d))
       else this.behaviours.set(d.name, this.behaviour(d))
     this.dry = true
-    for (const d of this.decls.values()) (this.behaviours.get(d.name) ?? this.invariants.get(d.name))!.build(this.standIns(d.params))
+    for (const d of this.decls.values()) {
+      const standIns = this.standIns(d.params)
+      const decl: Behaviour | Invariant = this.behaviours.get(d.name) ?? this.invariants.get(d.name)!
+      if (decl.kind === 'behaviour') Array.from(decl.guard(standIns)) // every condition: checking would stop at one that fails
+      decl.build(standIns)
+    }
     this.dry = false
     return Object.fromEntries([...this.behaviours, ...this.invariants])
   }
@@ -228,12 +260,24 @@ class Compiler {
   }
 
   pattern(e: Expr, vars: Map<string, Val>): Pattern {
-    // patterns aren't values, so a variable with the same name is something else
-    const constant = e.k === 'name' ? this.patterns.get(e.name) : undefined
-    if (constant && !constant.params.length) return this.pattern(constant.body, new Map())
-    const v = this.expr(e, vars)
-    if (!isPat(v)) throw new SpecError(`expected a pattern, got ${this.describe(v)}`, e.line)
-    return v.pattern
+    return this.cached(this.compiledPatterns, e, vars, () => {
+      // patterns aren't values, so a variable with the same name is something else
+      const constant = e.k === 'name' ? this.patterns.get(e.name) : undefined
+      if (constant && !constant.params.length) return this.pattern(constant.body, new Map())
+      const v = this.expr(e, vars)
+      if (!isPat(v)) throw new SpecError(`expected a pattern, got ${this.describe(v)}`, e.line)
+      return v.pattern
+    })
+  }
+
+  // what `build` makes of `ast`, built once for each set of values of the names it uses: none of it depends on the
+  // page, and a run compiles the same pieces with the same values over and over. (The dry run builds everything, to check it.)
+  cached<T>(cache: Map<string, T>, ast: object, vars: Map<string, Val>, build: () => T): T {
+    if (this.dry) return build()
+    const key = keyOf(ast, vars)
+    let built = cache.get(key)
+    if (built === undefined) cache.set(key, (built = build()))
+    return built
   }
 
   // matches arguments to parameters by name. Each one is labelled, or is a variable with its parameter's name. There
@@ -374,21 +418,19 @@ class Compiler {
       generated,
       enumerated,
       apply: (c) => (read ? this.pattern(read, scope(c)) : node),
-      build: (c) => {
-        const s = scope(c)
-        // a caller's value can be outside a range type: then the behaviour can't happen with it
-        const inRange: Command[] = d.params.flatMap(({ name, range, line }) => {
-          const v = s.get(name)
-          return range && typeof v === 'number'
-            ? [{ kind: 'assume', cond: { kind: 'known', ok: v >= range.lo && v <= range.hi }, where: this.where(line) } as Command]
-            : []
-        })
-        const guard: Command[] = d.where
-          .filter((w) => w !== source)
-          .map((w) => ({ kind: 'assume', cond: this.cond(w, s), where: this.where(w.line) }))
-        return [...inRange, ...guard, ...this.block(d.body, s)]
-      },
+      guard: (c) => this.guard(d, source, scope(c)),
+      build: (c) => this.block(d.body, scope(c)),
     }
+  }
+
+  // built as it's checked: most candidates fail an early condition, and building one is most of the cost of checking it
+  *guard(d: BehaviourDecl, source: CondAst | undefined, s: Scope): Generator<Cond> {
+    // a caller's value can be outside a range type: then the behaviour can't happen with it
+    for (const { name, range } of d.params) {
+      const v = s.get(name)
+      if (range && typeof v === 'number') yield { kind: 'known', ok: v >= range.lo && v <= range.hi }
+    }
+    for (const w of d.where) if (w !== source) yield this.cond(w, s)
   }
 
   invariant(d: BehaviourDecl): Invariant {
@@ -420,11 +462,13 @@ class Compiler {
   }
 
   cond(c: CondAst, vars: Scope): Cond {
-    try {
-      return this.condOf(c, vars)
-    } catch (e) {
-      return this.invalid(e)
-    }
+    return this.cached(this.compiledConds, c, vars, () => {
+      try {
+        return this.condOf(c, vars)
+      } catch (e) {
+        return this.invalid(e)
+      }
+    })
   }
 
   // the commands `f` builds

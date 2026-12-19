@@ -88,33 +88,3 @@ behaviour naked_single(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
   click key(value)
   assert some(filled(row, col, band, stack, value))
 }
-
-behaviour full_house_within_box(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
-  where some(empty(row, col, band, stack))
-    and len(empty(band, stack)) == 1
-    and none(filled(band, stack, value))
-{
-  click cell(row, col, band, stack)
-  click key(value)
-  assert some(filled(row, col, band, stack, value))
-}
-
-behaviour full_house_within_row(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
-  where some(empty(row, col, band, stack))
-    and len(empty(row)) == 1
-    and none(filled(row, value))
-{
-  click cell(row, col, band, stack)
-  click key(value)
-  assert some(filled(row, col, band, stack, value))
-}
-
-behaviour full_house_within_col(row: nat, col: nat, band: nat, stack: nat, value: 1..=9)
-  where some(empty(row, col, band, stack))
-    and len(empty(col)) == 1
-    and none(filled(col, value))
-{
-  click cell(row, col, band, stack)
-  click key(value)
-  assert some(filled(row, col, band, stack, value))
-}

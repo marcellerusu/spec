@@ -30,7 +30,6 @@ export type Cond =
 // ---- commands (data) --------------------------------------------------------
 
 export type Command =
-  | { kind: 'assume'; cond: Cond; where: Where } // only at the start of a behaviour: the rest of its `where`
   | { kind: 'assert'; cond: Cond; message: string; where: Where }
   | { kind: 'press'; name: 'click' | 'right click' | 'hover'; node: Pattern; where: Where }
   | { kind: 'drag'; node: Pattern; to: Pattern; where: Where }
@@ -97,6 +96,9 @@ export type Behaviour = {
   enumerated: { name: string; values: number[] }[]
   /** `node` with its variables filled in */
   apply(c: Values): Pattern
+  /** the rest of its `where`, one condition at a time: checking stops at the first that fails, so the rest aren't built */
+  guard(c: Values): Iterable<Cond>
+  /** its body */
   build(c: Values): Command[]
 }
 

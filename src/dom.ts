@@ -37,17 +37,29 @@ export function findAll(root: ParentNode, p: Pattern): Values[] {
   return [...new Map(found.map((values) => [JSON.stringify(values), values])).values()]
 }
 
+// what `candidates` works out from a pattern, once for each: the compiler keeps the patterns it makes, so the same
+// ones come back again and again
+const shapes = new WeakMap<PNode, { shape: string; exact: [string, string | number][]; id: string; wanted: string }>()
+function shapeOf(node: PNode) {
+  let s = shapes.get(node)
+  if (!s) {
+    const shape = selector(node)
+    const exact = node.attrs.filter((a): a is [string, string | number] => typeof a[1] === 'string' || typeof a[1] === 'number')
+    const id = `${shape} ${JSON.stringify(exact.map(([name, v]) => [name, typeof v]))}`
+    shapes.set(node, (s = { shape, exact, id, wanted: JSON.stringify(exact.map(([, v]) => v)) }))
+  }
+  return s
+}
+
 // The first pass. CSS finds the tags and which attributes are there, because it's fast. The exact values (a string,
 // or a number, which can be written "3" or "3.0") are looked up in an index of what CSS found, by those values: one
 // search of the page answers every `cell(x, y, _, _)`, whatever `x` and `y` are, until the page changes.
 function candidates(root: ParentNode, node: PNode): Element[] {
-  const shape = selector(node)
-  const exact = node.attrs.filter((a): a is [string, string | number] => typeof a[1] === 'string' || typeof a[1] === 'number')
+  const { shape, exact, id, wanted } = shapeOf(node)
   if (!exact.length) return [...root.querySelectorAll(shape)]
   // the key of the values an element has, as the pattern reads them: a number from a number, a string as it is
   const key = (read: (name: string, v: string | number) => unknown) => JSON.stringify(exact.map(([name, v]) => read(name, v)))
   const indexes = indexesIn(root)
-  const id = `${shape} ${key((name, v) => [name, typeof v])}`
   let index = indexes.get(id)
   if (!index) {
     index = new Map()
@@ -59,7 +71,7 @@ function candidates(root: ParentNode, node: PNode): Element[] {
     }
     indexes.set(id, index)
   }
-  return index.get(key((_, v) => v)) ?? []
+  return index.get(wanted) ?? []
 }
 
 function selector({ tags, attrs }: PNode): string {

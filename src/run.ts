@@ -86,12 +86,9 @@ class Run {
 
   /** Whether `b`'s `where` holds for `values`. If it starts by calling another behaviour, that one's has to as well. */
   allows(b: Behaviour, values: Values): boolean {
-    for (const cmd of b.build(values)) {
-      if (cmd.kind === 'call') return this.canCall(cmd.behaviour, cmd.c)
-      if (cmd.kind !== 'assume') return true
-      if (!this.holds(cmd.cond)) return false
-    }
-    return true
+    for (const cond of b.guard(values)) if (!this.holds(cond)) return false
+    const [first] = b.build(values)
+    return first?.kind !== 'call' || this.canCall(first.behaviour, first.c)
   }
   canCall = (b: Behaviour, values: Values) => elements(this.app.doc, b.apply(values)).length > 0 && this.allows(b, values)
 
@@ -102,8 +99,6 @@ class Run {
   command(cmd: Command) {
     const root = () => this.root(cmd.where)
     switch (cmd.kind) {
-      case 'assume': // `allows` checked it
-        return
       case 'assert':
         if (!this.holds(cmd.cond, root)) throw new Failure(cmd.message, cmd.where)
         return
