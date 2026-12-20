@@ -335,7 +335,7 @@ behaviour c() {
   }
 }`)
     assert.deepEqual(r.failures[0].where, { file: 'a.spec', line: 10, code: 'assert none(cell(x, y))' })
-    assert.deepEqual(r.failures[0].steps, [{ name: 'c', values: {} }, { name: 'for cell(x, y) in all(cell())', values: { x: 3, y: 4 } }])
+    assert.deepEqual(r.failures[0].steps, [{ text: 'c()', values: {} }, { text: 'for cell(x: 3, y: 4) in all(cell())', values: { x: 3, y: 4 } }])
   })
 })
 
@@ -343,7 +343,7 @@ behaviour c() {
 async function failsOnLoad(page: string, spec: string) {
   const [i, ...rest] = await run(page, spec, 5)
   assert.deepEqual([i.failures.length, rest.flatMap((r) => r.failures)], [5, []], spec)
-  for (const f of i.failures) assert.match(f.steps[0].name, /, on page load$/)
+  for (const f of i.failures) assert.match(f.steps[0].text, /, on page load$/)
 }
 
 describe('within', () => {
@@ -394,7 +394,7 @@ describe('within', () => {
       }
     }`)
     assert.equal(r.failures[0].where.code, 'assert none(<b />)')
-    assert.deepEqual(r.failures[0].steps.map((s) => s.name), ['b', 'within <p />'])
+    assert.deepEqual(r.failures[0].steps.map((s) => s.text), ['b()', 'within <p />'])
   })
 
   test('called behaviours and invariants still see the whole page', async () => {
@@ -417,15 +417,15 @@ describe('invariants', () => {
   const FINE = `invariant fine(x: nat) where some(<any data-x={x} />) { assert none(<any data-x={x} data-bad />) }`
   const steps = async (page: string) => {
     const [r] = await run(page, `behaviour b() { click <button /> keypress .up } ${FINE}`)
-    return r.failures.map((f) => f.steps.map((s) => s.name))
+    return r.failures.map((f) => f.steps.map((s) => s.text))
   }
 
   test('are checked for every match, on load and after every action', async () => {
     const page = (button: string, more = '') => `<p data-x="1"></p><p data-x="2" ${button && `id="p"`} ${more}></p><button onclick="${button}">b</button>`
     assert.deepEqual(await steps(page('')), [])
-    assert.deepEqual(await steps(page('', 'data-bad')), [['fine, on page load']])
-    assert.deepEqual(await steps(page(`p.dataset.bad = ''`)), [['b', 'fine, after click (line 7)']])
-    assert.deepEqual(await steps(page('') + `<script>onkeydown = () => (document.querySelector('p').dataset.bad = '')</script>`), [['b', 'fine, after keypress .up (line 7)']])
+    assert.deepEqual(await steps(page('', 'data-bad')), [['fine(x: 2), on page load']])
+    assert.deepEqual(await steps(page(`p.dataset.bad = ''`)), [['b()', 'fine(x: 2), after click (line 7)']])
+    assert.deepEqual(await steps(page('') + `<script>onkeydown = () => (document.querySelector('p').dataset.bad = '')</script>`), [['b()', 'fine(x: 1), after keypress .up (line 7)']])
   })
 })
 
@@ -504,7 +504,7 @@ describe('actions', () => {
       const over = `ondragover="event.preventDefault(); this.dataset.bad = ''"`
       await expect('pass', page({ p: `${over} ondrop="delete this.dataset.bad"` }), spec)
       const r = await expect(/^assert failed$/, page({ p: over }), spec)
-      assert.match(r.failures[0].steps.at(-1)!.name, /^fine, after drag/)
+      assert.match(r.failures[0].steps.at(-1)!.text, /^fine\(\), after drag/)
     })
   })
 

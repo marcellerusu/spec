@@ -1,7 +1,7 @@
 // What a spec compiles to: plain data, with nothing about how it's run.
 
 import fc from 'fast-check'
-import type { Kind, Pattern } from './pattern.ts'
+import type { Pattern } from './pattern.ts'
 
 export type Where = { file: string; line: number; code: string }
 
@@ -35,7 +35,7 @@ export type Command =
   | { kind: 'drag'; node: Pattern; to: Pattern; where: Where }
   | { kind: 'type'; text: string; node: Pattern; where: Where } // replaces what's in the field
   | { kind: 'keypress'; key: Key; where: Where }
-  | { kind: 'forAll'; node: Pattern; body: (b: Values) => Command[]; where: Where; label: string }
+  | { kind: 'forAll'; node: Pattern; body: (b: Values) => Command[]; where: Where; show(b: Values): string } // `show`: its line, with the values read
   | { kind: 'when'; cond: Cond; body: Command[]; where: Where }
   | { kind: 'within'; node: Pattern; body: Command[]; where: Where; label: string } // `body` only looks inside the one element matching `node`
   | { kind: 'call'; behaviour: Behaviour; c: Values; where: Where }
@@ -84,8 +84,8 @@ export const generate = (params: Generated[], random: () => number): Values =>
 export type Behaviour = {
   kind: 'behaviour'
   name: string
-  /** its parameters in order, to write a call to it */
-  params: { name: string; kind: Kind }[]
+  /** a call to it with these values, as the spec writes it: `apply_filter(kind: Filter.todo)` */
+  show(c: Values): string
   /** lists the candidates on the page: its variables are the behaviour's values */
   node: Pattern
   /** every combination of its enum inputs (one empty combination if it has none) */
@@ -118,6 +118,8 @@ export type Invariant = {
   kind: 'invariant'
   name: string
   node: Pattern
+  /** it with these values, as the spec writes a call: `filter_decides_whats_hidden(kind: Filter.todo)` */
+  show(c: Values): string
   /** `body` may only contain commands that read the page */
   build(c: Values): { guard: Cond[]; body: Command[] }
 }

@@ -93,7 +93,7 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     if (problem) steps.append(el('div', problem, 'margin-top: 12px; color: #a60'))
     if (failure) {
       const lines = [failure.message, `  at ${failure.where.file}:${failure.where.line}: ${failure.where.code}`]
-      for (const s of failure.steps) lines.push(`  in ${s.name} with ${JSON.stringify(s.values)}`)
+      for (const s of failure.steps) lines.push(`  in ${s.text}`)
       for (const e of failure.errors) lines.push(`  page error: ${e}`)
       steps.append(el('div', lines.join('\n'), 'margin-top: 12px; color: #b00; white-space: pre-wrap'))
     }

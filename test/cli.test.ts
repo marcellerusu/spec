@@ -28,7 +28,7 @@ test('0: everything passed, with how often each one ran', async () => {
 test('1: something failed, and the same failure is shown once, with its steps and the command that runs it again', async () => {
   const { code, out } = await cli(`behaviour b() { assert none(<p />) }`, '<p>')
   assert.equal(code, 1)
-  assert.match(out, new RegExp(String.raw`^behaviours\n {2}✗ b ×0\n\nfailed\n {2}assert failed\n {4}at .*a\.spec:1: behaviour b.*\n {4}in b with \{\}\n {4}after 1 step\. The last one fails:\n {6}b\(\)\n${RERUN}\n2 walks, 2 steps, seed 1\n$`))
+  assert.match(out, new RegExp(String.raw`^behaviours\n {2}✗ b ×0\n\nfailed\n {2}assert failed\n {4}at .*a\.spec:1: behaviour b.*\n {4}in b\(\)\n {4}after 1 step\. The last one fails:\n {6}b\(\)\n${RERUN}\n2 walks, 2 steps, seed 1\n$`))
 })
 
 test('1: an app that looks for `:hover` gets a note', async () => {
@@ -38,12 +38,12 @@ test('1: an app that looks for `:hover` gets a note', async () => {
 
 test('1: a failure in a called behaviour is shown once, without its callers', async () => {
   const { out } = await cli(`behaviour caller() { called() } behaviour called() { assert none(<p />) }`, '<p>')
-  assert.match(out, new RegExp(String.raw`^behaviours\n {2}✗ caller ×0\n {2}✗ called ×0\n\nfailed\n {2}assert failed\n {4}at .*\n {4}in called with \{\}\n {4}after 1 step\. The last one fails:\n {6}called\(\)\n${RERUN}\n2 walks, 2 steps, seed 1\n$`))
+  assert.match(out, new RegExp(String.raw`^behaviours\n {2}✗ caller ×0\n {2}✗ called ×0\n\nfailed\n {2}assert failed\n {4}at .*\n {4}in called\(\)\n {4}after 1 step\. The last one fails:\n {6}called\(\)\n${RERUN}\n2 walks, 2 steps, seed 1\n$`))
 })
 
 test('1: a failure shows short names for generated strings, also for a rawstring', async () => {
   const { out } = await cli(`behaviour b(s: rawstring) { type s <input /> assert none(<input />) }`, '<input>')
-  assert.match(out, /in b with \{"s":"s 1"\}\n {4}after 1 step\. The last one fails:\n {6}b\(s: "s 1"\)\n/)
+  assert.match(out, /in b\(s: "s 1"\)\n {4}after 1 step\. The last one fails:\n {6}b\(s: "s 1"\)\n/)
 })
 
 test('1: something was never checked', async () => {
@@ -65,12 +65,12 @@ test('1: a broken invariant fails, and so does the behaviour that broke it', asy
   const { code, out } = await cli(`invariant fine() { assert some(<p />) } invariant i() { assert none(<b />) } behaviour b() { click <p /> }`,
     `<p onclick="this.innerHTML = '<b></b>'">x</p>`)
   assert.equal(code, 1)
-  assert.match(out, new RegExp(String.raw`^invariants\n {2}✓ fine ×4\n {2}✗ i ×2\n\nbehaviours\n {2}✗ b ×0\n\nfailed\n {2}assert failed\n {4}at .*\n {4}in b with \{\}\n {4}in i, after click \(line 1\) with \{\}\n {4}after 1 step\. The last one fails:\n {6}b\(\)\n${RERUN}\n2 walks, 2 steps, seed 1\n$`))
+  assert.match(out, new RegExp(String.raw`^invariants\n {2}✓ fine ×4\n {2}✗ i ×2\n\nbehaviours\n {2}✗ b ×0\n\nfailed\n {2}assert failed\n {4}at .*\n {4}in b\(\)\n {4}in i\(\), after click \(line 1\)\n {4}after 1 step\. The last one fails:\n {6}b\(\)\n${RERUN}\n2 walks, 2 steps, seed 1\n$`))
 })
 
 test('1: an invariant broken on page load has no steps', async () => {
   const { out } = await cli(`invariant i() { assert none(<p />) } behaviour b() {}`, '<p>')
-  assert.match(out, new RegExp(String.raw`\n {4}in i, on page load with \{\}\n${RERUN}\n`))
+  assert.match(out, new RegExp(String.raw`\n {4}in i\(\), on page load\n${RERUN}\n`))
 })
 
 test('the rerun command has --steps when it is not the default', async () => {

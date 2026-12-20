@@ -27,7 +27,7 @@ export type FailureReport = {
   walk: { calls: string[]; from: number; seed: number }
 }
 /** Something a step was in the middle of: a behaviour, a `for`, a `within` or an invariant. */
-type Step = { name: string; values: Values }
+type Step = { text: string; values: Values } // `text`: as the spec writes it, `apply_filter(kind: Filter.todo)`
 
 /** The app is wrong. */
 class Failure extends Error {
@@ -80,7 +80,7 @@ class Run {
   }
 
   behaviour(b: Behaviour, values: Values) {
-    this.onWholePage(() => this.inside(b.name, values, () => this.all(b.build(values))))
+    this.onWholePage(() => this.inside(b.show(values), values, () => this.all(b.build(values))))
     this.passed(nameOf(b, values))
   }
 
@@ -113,7 +113,7 @@ class Run {
           this.scope = this.scope.slice(0, -1)
         })
       case 'forAll':
-        for (const values of findAll(root(), cmd.node)) this.inside(cmd.label, values, () => this.all(cmd.body(values)))
+        for (const values of findAll(root(), cmd.node)) this.inside(cmd.show(values), values, () => this.all(cmd.body(values)))
         return
       case 'call':
         if (this.canCall(cmd.behaviour, cmd.c)) return this.behaviour(cmd.behaviour, cmd.c)
@@ -150,7 +150,7 @@ class Run {
         for (const values of findAll(this.app.doc, inv.node)) {
           const { guard, body } = inv.build(values)
           if (!guard.every((cond) => this.holds(cond))) continue
-          this.inside(`${inv.name}, ${when}`, values, () => this.all(body))
+          this.inside(`${inv.show(values)}, ${when}`, values, () => this.all(body))
           this.passed(inv.name)
         }
       }
@@ -207,8 +207,8 @@ class Run {
     return one(this.root(where), node, where)
   }
 
-  inside(name: string, values: Values, f: () => void) {
-    this.steps.push({ name, values })
+  inside(text: string, values: Values, f: () => void) {
+    this.steps.push({ text, values })
     f()
     this.steps.pop()
   }
@@ -465,8 +465,5 @@ function renamed(plan: WalkStep[]): WalkStep[] {
   return plan.map((s) => ({ ...s, values: rename(s.values) }))
 }
 
-/** A step as a call in the spec's syntax: `move(title: "title 1", from: .todo, to: .done)`. */
-function call(s: WalkStep): string {
-  const value = (kind: string, v: unknown) => (kind === 'enum' ? `.${v}` : kind === 'string' ? JSON.stringify(v) : String(v))
-  return `${s.b.name}(${s.b.params.map((p) => `${p.name}: ${value(p.kind, s.values[p.name])}`).join(', ')})`
-}
+/** A step as a call in the spec's syntax: `move(title: "title 1", to: Status.done)`. */
+const call = (s: WalkStep): string => s.b.show(s.values)

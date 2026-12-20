@@ -84,7 +84,7 @@ if (failures.size) {
   console.log('failed')
   for (const f of failures.values()) {
     console.log(`  ${f.message}\n    at ${f.where.file}:${f.where.line}: ${f.where.code}`)
-    for (const s of f.steps) console.log(`    in ${s.name} with ${JSON.stringify(s.values)}`)
+    for (const s of f.steps) console.log(`    in ${s.text}`)
     for (const e of f.errors) console.log(`    page error: ${e}`)
     if (f.readsHover) console.log(`    note: the app's script looked for \`:hover\`, which the runner can't set. It has to use mouse or pointer events`)
     const { calls, from } = f.walk

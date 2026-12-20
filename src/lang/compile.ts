@@ -180,6 +180,12 @@ class Compiler {
     return JSON.stringify(v)
   }
 
+  // a call with values read from the page (or given by the runner), each as the spec writes it: `f(kind: Filter.todo, desc: "a")`.
+  // `labels`: what to call each parameter, when it isn't its name
+  written(name: string, params: Param[], c: Record<string, unknown>, labels = params.map((p) => p.name)): string {
+    return `${name}(${params.map((p, i) => `${labels[i]}: ${this.describe(this.fromPage(p, c[p.name]))}`).join(', ')})`
+  }
+
   check(v: Val, p: Param, line: number, what: string) {
     const bad = () => new SpecError(`${what}: \`${p.name}\` is a ${p.type}, got ${this.describe(v)}`, line)
     if (isVar(v) || isAny(v)) {
@@ -412,7 +418,7 @@ class Compiler {
     return {
       kind: 'behaviour',
       name: d.name,
-      params: d.params.map((p) => ({ name: p.name, kind: this.kind(p).kind })),
+      show: (c) => this.written(d.name, d.params, c),
       node,
       cases,
       generated,
@@ -440,6 +446,7 @@ class Compiler {
       kind: 'invariant',
       name: d.name,
       node,
+      show: (c) => this.written(d.name, d.params, c),
       build: (c) => {
         const s = scope(c)
         return { guard: d.where.filter((w) => w !== source).map((w) => this.cond(w, s)), body: this.block(d.body, s) }
@@ -609,14 +616,17 @@ class Compiler {
   // `for d in all(p) where cond { ... }`: the body runs for each element, with the values read through `d`
   forIn(st: Stmt & { k: 'for' }, s: Scope, where: Where): Command[] {
     const list = this.pattern(st.all, s)
-    const { read, node, binders, bind } = this.reading(st.read, list, s)
+    const { read, node, binders, labels, bind } = this.reading(st.read, list, s)
     const fits: Command = { kind: 'assert', cond: { kind: 'fits', node: list, read }, message: `an element in all(...) doesn't fit ${display(read)}`, where }
     const body = (b: Record<string, unknown>): Command[] => {
       const inner = bind(b)
       return this.guarded(st.where, inner, this.block(st.body, inner))
     }
     if (this.dry) body(this.standIns(binders))
-    return [fits, { kind: 'forAll', node, body, where, label: this.label(where) }]
+    // its line, with the values in place of the new names: `for item(checked: true, hidden: false) in all(item())`
+    const name = st.read.k === 'call' ? st.read.name : ''
+    const show = (b: Record<string, unknown>) => this.label(where).replace(/^for\s+[^)]*\)/, `for ${this.written(name, binders, b, labels)}`)
+    return [fits, { kind: 'forAll', node, body, where, show }]
   }
 
   // `d` in `for d in all(p)`, a pattern call with only new names and _: what it reads, `p` and `d` together as one
@@ -626,6 +636,7 @@ class Compiler {
     const d = this.patterns.get(r.name)
     if (!d) throw new SpecError(`unknown pattern \`${r.name}\``, r.line)
     const binders: Param[] = []
+    const labels: string[] = [] // the parameter each one reads
     const args = this.args(r.name, d.params, r.args, r.line).map(({ p, a }) => {
       if (a.value.k === 'any') return a
       if (a.value.k !== 'name')
@@ -634,6 +645,7 @@ class Compiler {
       if (s.has(name) || binders.some((b) => b.name === name))
         throw new SpecError(`\`${name}\` is already defined: reusing a name isn't allowed, choose a new one`, a.line)
       binders.push({ ...p, name })
+      labels.push(p.name)
       return a
     })
     const asVars = new Map<string, Val>(binders.map((b) => [b.name, { $var: b.name, ...this.kind(b) }]))
@@ -653,6 +665,6 @@ class Compiler {
       for (const p of binders) vars.set(p.name, this.fromPage(p, b[p.name]))
       return vars
     }
-    return { read, node, binders, bind }
+    return { read, node, binders, labels, bind }
   }
 }
