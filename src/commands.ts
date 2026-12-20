@@ -88,6 +88,8 @@ export type Behaviour = {
   params: string[]
   /** a call to it with these values, as the spec writes it: `apply_filter(kind: Filter.todo)` */
   show(c: Values): string
+  /** one of its parameter's values, as the spec writes it: `"a"`, `3`, `Filter.todo` */
+  describe(param: string, v: unknown): string
   /** lists the candidates on the page: its variables are the behaviour's values */
   node: Pattern
   /** every combination of its enum inputs (one empty combination if it has none) */

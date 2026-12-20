@@ -105,3 +105,17 @@ test(`closing the exploration goes back to the seed's steps`, async () => {
   assert.equal(await step(2).count(), 1)
   assert.equal(await page.getByText('can run after').count(), 0)
 })
+
+test(`dragging the panel's edge resizes it, and the app is drawn smaller to fit, at its own size`, async () => {
+  const panelWidth = () => page.locator('aside').evaluate((e) => e.getBoundingClientRect().width)
+  assert.equal(await panelWidth(), 560)
+  const box = (await page.getByRole('separator', { name: 'resize the panel' }).boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + 100)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 - 200, box.y + 100, { steps: 5 })
+  await page.mouse.up()
+  assert.equal(await panelWidth(), 760)
+  const frame = await page.locator('iframe').evaluate((f) => [f.getBoundingClientRect().width, (f as HTMLElement).offsetWidth])
+  assert.deepEqual(frame, [1720 - 760, 1280 + 4]) // drawn in the room left; laid out at 1280, with its border
+  await page.getByText(/^paused at step \d+ · click to interact$/).waitFor()
+})

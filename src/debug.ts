@@ -6,9 +6,11 @@
 // detaches it, to use it freely; then the panel no longer says what the app is, until a step is chosen again.
 //
 // Exploring: hovering a step shows an "explore" button, which opens an exploration from that step, in a tab of its
-// own. It lists the behaviours that can run after the step shown. There is one exploration at a time.
+// own. It lists the behaviours that can run after the step shown. There is one exploration at a time. Choosing one
+// opens a form for its values, under the list.
 
-import { debugWalk, type Stop } from './run.ts'
+import type { Values } from './commands.ts'
+import { debugWalk, type Listed, type Stop } from './run.ts'
 
 export function debug(src: string, file: string, html: string, seed: number, steps: number) {
   const walk = debugWalk(src, file, html, seed, steps)
@@ -31,17 +33,42 @@ export function debug(src: string, file: string, html: string, seed: number, ste
   style.textContent = `
     .step .explore, .tab .close, .tab .note { visibility: hidden }
     .step:hover .explore, .step:focus-within .explore, .tab:hover .close, .tab:focus-within .close, .tab:hover .note { visibility: visible }
-    .step:hover { background: #f1f1ed }`
+    .step:hover { background: #f1f1ed }
+    .opt { background: transparent }
+    .opt:hover { background: #eaf0fd }
+    .opt[aria-pressed="true"] { background: #ffe58a }
+    .handle:hover, .handle.dragging { background: #9fb4e6 }`
   document.head.append(style)
 
-  document.body.style.cssText = 'margin: 0; display: flex; align-items: flex-start; font: 13px/1.5 ui-monospace, monospace'
-  // after the app's iframe, which `app.open` adds to the end of the page
-  const panel = el('aside', '', 'order: 1; width: 400px; height: 100vh; box-sizing: border-box; border-left: 1px solid #ccc; display: flex; flex-direction: column')
+  document.body.style.cssText = 'margin: 0; overflow: hidden; font: 13px/1.5 ui-monospace, monospace'
+  // on the right, as wide as the user drags it. The app is to its left, scaled down to fit (see `place`)
+  let width = 560
+  const panel = el('aside', '', 'position: fixed; top: 0; right: 0; height: 100vh; box-sizing: border-box; border-left: 1px solid #ccc; background: #fff; display: flex; flex-direction: column')
+  const handle = el('div', '', 'position: fixed; top: 0; width: 6px; height: 100vh; cursor: col-resize; z-index: 2')
+  handle.className = 'handle'
+  handle.setAttribute('role', 'separator')
+  handle.setAttribute('aria-label', 'resize the panel')
+  handle.onpointerdown = (e) => {
+    handle.setPointerCapture(e.pointerId)
+    handle.classList.add('dragging')
+    handle.onpointermove = (e) => {
+      width = Math.round(Math.min(Math.max(innerWidth - e.clientX, 320), innerWidth - 320))
+      place()
+    }
+    handle.onpointerup = () => {
+      handle.onpointermove = null
+      handle.classList.remove('dragging')
+      draw() // the list's pages fit the panel's new height... and width
+    }
+  }
   // over the app while it's paused: clear, so the app can be read, but the mouse gets here instead
-  const overlay = el('div', '', 'position: absolute; cursor: pointer')
+  const overlay = el('div', '', 'position: fixed; z-index: 1; cursor: pointer')
   const label = el('div', '', 'position: absolute; top: 8px; right: 8px; padding: 2px 8px; background: #ffe58a; border: 1px solid #c9a400; border-radius: 4px')
-  overlay.append(label)
-  document.body.append(panel, overlay)
+  // what a value in the form points at, outlined over the app
+  const lit = el('div')
+  lit.className = 'lit'
+  overlay.append(label, lit)
+  document.body.append(panel, handle, overlay)
 
   let shown: Stop | undefined
   let at = last
@@ -53,7 +80,14 @@ export function debug(src: string, file: string, html: string, seed: number, ste
   /** a step the user asked to explore from while another exploration is open: they confirm closing that one first */
   let confirming: number | undefined
   /** the behaviours that can run after the shown step, and those that can't: worked out once for each step */
-  let listed: { can: string[]; cannot: string[] } | undefined
+  let listed: { can: Listed[]; cannot: Listed[] } | undefined
+  /**
+   * the behaviour whose form is open: the values chosen from a list, what's typed for each `string` and `nat`, and
+   * which dropdown is open
+   */
+  let form: { name: string; chosen: Values; typed: Record<string, string>; open?: string; unfolded?: { value: unknown; shown: number } } | undefined
+  /** the values the form's behaviour can run with, for what's typed: worked out again when the behaviour, the step or that changes */
+  let choices: { key: string; found: ReturnType<Listed['choices']> } | undefined
   let page = 0
   let pageSize = 1
   let cannotOpen = false
@@ -63,15 +97,30 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     shown = walk.at(k)
     at = k
     listed = undefined
+    form = undefined
     page = 0
     pause()
+  }
+
+  /**
+   * Puts the panel at its width, and the app in the room left, scaled down if it doesn't fit. The app keeps its size
+   * (1280×720, as in a run), so it lays itself out as the runner tested it: it's only drawn smaller.
+   */
+  function place() {
+    panel.style.width = `${width}px`
+    handle.style.right = `${width - 3}px`
+    const frame = shown!.app.doc.defaultView!.frameElement as HTMLElement
+    const scale = Math.min(1, (innerWidth - width) / frame.offsetWidth)
+    Object.assign(frame.style, { position: 'absolute', left: '0', top: '0', transformOrigin: '0 0', transform: `scale(${scale})` })
+    const r = frame.getBoundingClientRect()
+    Object.assign(overlay.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
   }
 
   function pause() {
     detached = false
     shown!.app.paused = true
-    const { left, top, width, height } = shown!.app.doc.defaultView!.frameElement!.getBoundingClientRect()
-    Object.assign(overlay.style, { left: `${left + scrollX}px`, top: `${top + scrollY}px`, width: `${width}px`, height: `${height}px`, display: '' })
+    place()
+    overlay.style.display = ''
     label.textContent = `paused at step ${at} · click to interact`
     draw()
   }
@@ -94,6 +143,7 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     exploration = k
     exploring = true
     confirming = undefined
+    form = undefined
     if (at !== k) go(k)
     else draw()
   }
@@ -102,10 +152,45 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     exploration = undefined
     exploring = false
     confirming = undefined
+    form = undefined
     draw()
   }
 
+  /** Outlines `els` over the app. */
+  function light(els: Element[]) {
+    lit.replaceChildren()
+    const frame = shown!.app.doc.defaultView!.frameElement as HTMLElement
+    // the app's own coordinates, before it's scaled
+    const scale = frame.getBoundingClientRect().width / frame.offsetWidth
+    for (const e of els) {
+      const r = e.getBoundingClientRect()
+      const at = (n: number, border: number) => (n + border) * scale
+      const css = `position: absolute; left: ${at(r.left, frame.clientLeft)}px; top: ${at(r.top, frame.clientTop)}px; width: ${r.width * scale}px; height: ${r.height * scale}px`
+      lit.append(el('div', '', `${css}; outline: 3px solid #2357c6; background: rgba(35, 87, 198, 0.12); pointer-events: none`))
+    }
+  }
+
   function draw() {
+    // drawing replaces the panel: what had the focus gets it back, so typing in the form goes on, and what was
+    // scrolled stays where it was
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+    const key = focused?.dataset.key
+    const range = focused instanceof HTMLInputElement ? [focused.selectionStart, focused.selectionEnd] : undefined
+    const scrolled = [...panel.querySelectorAll<HTMLElement>('[data-scroll]')].map((e) => [e.dataset.scroll!, e.scrollTop] as const)
+    lit.replaceChildren()
+    redraw()
+    for (const [name, top] of scrolled) {
+      const again = panel.querySelector<HTMLElement>(`[data-scroll="${CSS.escape(name)}"]`)
+      if (again) again.scrollTop = top
+    }
+    const again = key && panel.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
+    if (again) {
+      again.focus({ preventScroll: true })
+      if (range && again instanceof HTMLInputElement) again.setSelectionRange(range[0], range[1])
+    }
+  }
+
+  function redraw() {
     panel.replaceChildren()
     if (exploration !== undefined) panel.append(tabs())
     if (confirming !== undefined) panel.append(confirm(confirming))
@@ -163,6 +248,7 @@ export function debug(src: string, file: string, html: string, seed: number, ste
 
     if (exploring) {
       const dock = el('div', '', `flex: 0 0 auto; max-height: 50%; overflow: auto; box-sizing: border-box; padding: 10px 12px; border-top: 2px solid #bbb; background: #fbfbf9${detached ? '; opacity: 0.4' : ''}`)
+      dock.dataset.scroll = 'dock'
       panel.append(dock)
       behaviours(dock)
       // as many rows as fit in half the panel: draw a page, then see how many fit
@@ -222,26 +308,35 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     return box
   }
 
-  /** The behaviours that can run after the shown step, a page at a time, and those that can't, folded. */
+  /** The behaviours that can run after the shown step, a page at a time, and those that can't, folded. Then the form of the one chosen. */
   function behaviours(dock: HTMLElement) {
     if (!listed) {
       const all = shown!.behaviours()
-      listed = { can: all.filter((b) => b.can).map((b) => b.name), cannot: all.filter((b) => !b.can).map((b) => b.name) }
+      listed = { can: all.filter((b) => b.can), cannot: all.filter((b) => !b.can) }
     }
     const { can, cannot } = listed
     dock.append(el('div', `can run after step ${at}`, 'font-weight: bold; margin-bottom: 4px'))
     const pages = Math.max(1, Math.ceil(can.length / pageSize))
+    const chosen = can.findIndex((b) => b.name === form?.name)
+    // the chosen behaviour's row stays in sight
+    if (chosen >= 0 && Math.floor(chosen / pageSize) !== page) page = Math.floor(chosen / pageSize)
     page = Math.min(page, pages - 1)
     const rows = el('div')
     rows.className = 'rows'
-    for (const name of can.slice(page * pageSize, (page + 1) * pageSize)) rows.append(el('div', name, 'padding: 2px 4px'))
+    for (const b of can.slice(page * pageSize, (page + 1) * pageSize)) {
+      const on = b.name === form?.name
+      const row = button(b.name, () => ((form = on ? undefined : { name: b.name, chosen: {}, typed: {} }), draw()), 'display: block; width: 100%; text-align: left; font: inherit; border: 0; padding: 2px 4px; cursor: pointer')
+      row.className = 'opt'
+      row.setAttribute('aria-pressed', String(on))
+      rows.append(row)
+    }
     if (!can.length) rows.append(el('div', 'nothing can run', 'padding: 2px 4px; color: #666'))
     dock.append(rows)
 
     if (pages > 1) {
       const pager = el('div', '', 'display: flex; gap: 4px; align-items: center; margin-top: 4px')
       const to = (text: string, p: number, current = false) => {
-        const b = button(text, () => ((page = p), draw()), current ? 'font-weight: bold' : '')
+        const b = button(text, () => ((page = p), (form = undefined), draw()), current ? 'font-weight: bold' : '')
         b.disabled = p < 0 || p >= pages || current
         if (current) b.setAttribute('aria-current', 'page')
         return b
@@ -257,10 +352,168 @@ export function debug(src: string, file: string, html: string, seed: number, ste
       const fold = button(`${cannotOpen ? '▾' : '▸'} can't run (${cannot.length})`, () => ((cannotOpen = !cannotOpen), draw()), 'border: 0; background: transparent; cursor: pointer; padding: 4px 0; font: inherit; color: #666')
       fold.setAttribute('aria-expanded', String(cannotOpen))
       dock.append(fold)
-      if (cannotOpen) for (const name of cannot) dock.append(el('div', name, 'padding: 2px 4px 2px 16px; color: #888'))
+      if (cannotOpen) for (const b of cannot) dock.append(el('div', b.name, 'padding: 2px 4px 2px 16px; color: #888'))
     }
+
+    const b = chosen >= 0 ? can[chosen] : undefined
+    if (b) dock.append(values(b))
   }
 
-  addEventListener('resize', () => exploring && draw())
+  /**
+   * The form for `b`'s values. A value chosen from a list has a dropdown of those it can run with, given the others
+   * and what's typed. Values from the page are grouped, with the elements that give each one under it. A `string` or
+   * `nat` is typed; left empty, it's `_`, which the runner will make up.
+   */
+  function values(b: Listed) {
+    const f = form!
+    const box = el('div', '', 'margin-top: 8px; padding: 8px 10px; border: 1px solid #999; border-radius: 6px; background: #fff; display: flex; flex-direction: column; gap: 6px')
+    const isTyped = (kind: string) => kind === 'string' || kind === 'nat'
+
+    // what's typed, as the step would get it: trimmed, and a nat has to be a whole number
+    const typed: Values = {}
+    const notNat = new Set<string>()
+    for (const p of b.params.filter((p) => isTyped(p.kind))) {
+      const text = (f.typed[p.name] ?? '').trim()
+      if (text === '') continue
+      if (p.kind === 'nat' && !/^\d+$/.test(text)) notNat.add(p.name)
+      else typed[p.name] = p.kind === 'nat' ? Number(text) : text
+    }
+    const key = JSON.stringify([b.name, at, typed])
+    if (choices?.key !== key) choices = { key, found: b.choices(typed) }
+    const found = choices.found
+
+    const fromList = b.params.filter((p) => !isTyped(p.kind))
+    const fromPage = fromList.filter((p) => p.kind === 'page')
+    // a chosen value that what's typed rules out: it turns red, and doesn't narrow the others
+    const red = new Set(fromList.filter((p) => p.name in f.chosen && !found.some((c) => c.values[p.name] === f.chosen[p.name])).map((p) => p.name))
+    const fits = (c: (typeof found)[number], except?: string) =>
+      fromList.every((q) => q.name === except || red.has(q.name) || !(q.name in f.chosen) || c.values[q.name] === f.chosen[q.name])
+    const choose = (name: string, v: unknown) => {
+      f.chosen[name] = v
+      f.open = undefined
+      // once the page values left all come from one place, they fill in
+      const left = found.filter((c) => fits(c))
+      for (const q of fromPage) if (!(q.name in f.chosen) && left.length && left.every((c) => c.values[q.name] === left[0].values[q.name])) f.chosen[q.name] = left[0].values[q.name]
+      draw()
+    }
+    const show = (name: string, v: unknown) => (v === undefined ? '_' : b.describe(name, v))
+
+    for (const p of b.params) {
+      const line = el('div', '', 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap')
+      line.append(el('span', `${p.name}:`, 'min-width: 56px'))
+      box.append(line)
+      if (isTyped(p.kind)) {
+        const input = el('input', '', `font: inherit; width: 180px; padding: 2px 6px; border: 1px solid ${notNat.has(p.name) ? '#c0271c; background: #fdecea' : '#999'}; border-radius: 4px`)
+        input.value = f.typed[p.name] ?? ''
+        input.placeholder = '_'
+        input.title = `leave it _ and the runner makes up a ${p.kind}`
+        input.dataset.key = `typed ${p.name}`
+        input.setAttribute('aria-label', p.name)
+        input.oninput = () => ((f.typed[p.name] = input.value), draw())
+        line.append(input)
+        if (notNat.has(p.name)) line.append(el('span', 'a nat is a whole number, 0 or more', 'color: #a3170f; font: 12px/1.4 system-ui, sans-serif'))
+        continue
+      }
+      const v = f.chosen[p.name]
+      const field = button(`${show(p.name, v)} ▾`, () => ((f.open = f.open === p.name ? undefined : p.name), (f.unfolded = undefined), draw()), `font: inherit; min-width: 120px; text-align: left; padding: 2px 8px; border-radius: 4px; cursor: pointer; border: 1px solid ${red.has(p.name) ? '#c0271c; background: #fdecea; color: #a3170f' : '#999; background: #fcfcfa'}`)
+      field.dataset.key = `field ${p.name}`
+      field.setAttribute('aria-expanded', String(f.open === p.name))
+      field.setAttribute('aria-label', p.name)
+      line.append(field)
+      if (red.has(p.name)) line.append(el('span', `ruled out by what's typed`, 'color: #a3170f; font: 12px/1.4 system-ui, sans-serif'))
+      // an element gives every value from the page, and no case or number
+      const element = (values: Values) => {
+        for (const q of fromPage) f.chosen[q.name] = values[q.name]
+        f.open = undefined
+        draw()
+      }
+      if (f.open === p.name) box.append(dropdown(p.name, p.kind === 'page', found.filter((c) => fits(c, p.name)), choose, element, show))
+    }
+
+    // the step, as it would be written, and whether it can run with these values
+    const shown = b.params.map((p) => `${p.name}: ${isTyped(p.kind) ? (p.name in typed ? b.describe(p.name, typed[p.name]) : '_') : show(p.name, f.chosen[p.name])}`)
+    box.append(el('div', `${b.name.slice(0, b.name.indexOf('('))}(${shown.join(', ')})`, 'color: #2357c6; white-space: pre-wrap; padding-top: 4px; border-top: 1px solid #eee'))
+    const can = !notNat.size && !red.size && found.some((c) => fits(c))
+    const why = notNat.size ? `can't run: a nat is a whole number, 0 or more` : red.size ? `can't run: a value in red is ruled out by what's typed` : can ? 'can run' : `can't run: its \`where\` doesn't hold with these values`
+    box.append(el('div', why, `font: 12px/1.4 system-ui, sans-serif; color: ${can ? '#1d6b37' : '#a3170f'}`))
+    return box
+  }
+
+  /**
+   * The values `name` can have, from `options`: `_` first. From the page, each value has the elements that give it
+   * folded under it, one value open at a time, 5 elements at a time: choosing an element fills in every value it gives.
+   * Hovering one outlines its elements in the app.
+   */
+  function dropdown(
+    name: string,
+    page: boolean,
+    options: ReturnType<Listed['choices']>,
+    choose: (name: string, v: unknown) => void,
+    element: (values: Values) => void,
+    show: (name: string, v: unknown) => string,
+  ) {
+    const list = el('div', '', 'max-height: 240px; overflow: auto; border: 1px solid #999; border-radius: 4px; background: #fff; padding: 2px')
+    list.setAttribute('role', 'listbox')
+    list.setAttribute('aria-label', name)
+    list.dataset.scroll = `values ${name}`
+    const option = (text: string, pick: () => void, els: Element[], css = '') => {
+      const o = button(text, pick, `display: block; width: 100%; text-align: left; font: inherit; border: 0; cursor: pointer; padding: 2px 6px; ${css}`)
+      o.className = 'opt'
+      o.setAttribute('role', 'option')
+      o.onmouseenter = () => light(els)
+      o.onmouseleave = () => light([])
+      return o
+    }
+    list.append(option('_', () => {
+      delete form!.chosen[name]
+      form!.open = undefined
+      draw()
+    }, [], 'color: #666'))
+    const seen = new Map<unknown, typeof options>()
+    for (const c of options) seen.set(c.values[name], [...(seen.get(c.values[name]) ?? []), c])
+    for (const [v, cs] of seen) {
+      const els = [...new Set(cs.flatMap((c) => c.elements))]
+      const o = option(show(name, v), () => choose(name, v), els)
+      if (!page) {
+        list.append(o)
+        continue
+      }
+      o.append(el('span', `  ${els.length === 1 ? '1 element' : `${els.length} elements`}`, 'color: #666; font: 11px/1.4 system-ui, sans-serif'))
+      const line = el('div', '', 'display: flex; align-items: center')
+      o.style.flex = '1'
+      line.append(o)
+      list.append(line)
+      const unfolded = form!.unfolded?.value === v
+      const fold = button(`${unfolded ? '▾' : '▸'} ${els.length}`, () => ((form!.unfolded = unfolded ? undefined : { value: v, shown: 5 }), draw()), 'align-self: stretch; min-width: 56px; font: 11px/1.4 system-ui, sans-serif; border: 0; color: #555; cursor: pointer; padding: 2px 8px; white-space: nowrap')
+      fold.className = 'opt'
+      fold.setAttribute('aria-expanded', String(unfolded))
+      fold.setAttribute('aria-label', `${unfolded ? 'fold' : 'unfold'} the elements of ${show(name, v)}`)
+      fold.dataset.key = `fold ${name} ${show(name, v)}`
+      line.append(fold)
+      if (!unfolded) continue
+      const shown = form!.unfolded!.shown
+      for (const e of els.slice(0, shown)) {
+        // the values this element gives: those of the first choice it's in
+        const c = cs.find((c) => c.elements.includes(e))!
+        // cut short to the width there is
+        const row = option(tag(e), () => element(c.values), [e], 'padding-left: 22px; color: #444; overflow: hidden; text-overflow: ellipsis; white-space: nowrap')
+        row.classList.add('el')
+        list.append(row)
+      }
+      if (els.length > shown) {
+        const more = button('…', () => ((form!.unfolded!.shown += 5), draw()), 'display: block; width: 100%; text-align: left; font: inherit; border: 0; color: #2357c6; cursor: pointer; padding: 2px 6px 2px 22px')
+        more.className = 'opt'
+        more.setAttribute('aria-label', `5 more elements of ${show(name, v)} (${els.length - shown} left)`)
+        more.dataset.key = `more ${name} ${show(name, v)}`
+        list.append(more)
+      }
+    }
+    return list
+  }
+
+  /** An element's start tag, with all its attributes. */
+  const tag = (e: Element) => `<${e.localName}${[...e.attributes].map((a) => ` ${a.name}="${a.value}"`).join('')}>`
+
+  addEventListener('resize', () => (place(), draw()))
   go(last) // where the walk ended: the failure, if it found one
 }

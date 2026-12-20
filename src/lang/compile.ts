@@ -420,6 +420,7 @@ class Compiler {
       name: d.name,
       params: d.params.map((p) => p.name),
       show: (c) => this.written(d.name, d.params, c),
+      describe: (name, v) => this.describe(this.fromPage(d.params.find((p) => p.name === name)!, v)),
       node,
       cases,
       generated,

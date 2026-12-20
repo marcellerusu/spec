@@ -105,18 +105,41 @@ class Run {
    * the run (a computed nat was negative) doesn't pass.
    */
   canRun(b: Behaviour): boolean {
-    const typed = new Set(b.generated.filter((g) => g.type !== 'bool').map((g) => g.name))
+    const unknown = new Set(typedOf(b))
+    for (const values of this.listed(b)) if (this.passes(b, values, unknown)) return true
+    return false
+  }
+
+  /**
+   * For the debugger's form: every choice of the values chosen from a list with which `b` can run, given `typed`, the
+   * `string` and `nat` inputs typed so far (as `canRun`, leaving out the parts of `where` that read one not typed yet).
+   * Each comes with the elements on the page that give its page values.
+   */
+  choices(b: Behaviour, typed: Values): { values: Values; elements: Element[] }[] {
+    const unknown = new Set(typedOf(b).filter((name) => !(name in typed)))
+    const fromPage = paramsOf(b).some((p) => p.kind === 'page')
+    const found: { values: Values; elements: Element[] }[] = []
+    for (const values of this.listed(b))
+      if (this.passes(b, { ...values, ...typed }, unknown))
+        found.push({ values, elements: fromPage ? elements(this.app.doc, b.apply({ ...values, ...typed })) : [] })
+    return found
+  }
+
+  /** Every choice of `b`'s values that are chosen from a list: each candidate on the page, with each enum case, range number and bool. */
+  *listed(b: Behaviour): Generator<Values> {
     const lists = [...b.enumerated, ...b.generated.filter((g) => g.type === 'bool').map((g) => ({ name: g.name, values: [true, false] }))]
     const choices = lists.reduce<Values[]>((all, { name, values }) => all.flatMap((c) => values.map((v) => ({ ...c, [name]: v }))), [{}])
-    for (const found of findAll(this.app.doc, b.node))
-      for (const inputs of b.cases)
-        for (const choice of choices)
-          try {
-            if (this.canCall(b, { ...found, ...inputs, ...choice }, typed)) return true
-          } catch (e) {
-            if (!(e instanceof Failure)) throw e
-          }
-    return false
+    for (const found of findAll(this.app.doc, b.node)) for (const inputs of b.cases) for (const choice of choices) yield { ...found, ...inputs, ...choice }
+  }
+
+  /** `canCall`, where a `where` that fails the run doesn't pass. */
+  passes(b: Behaviour, values: Values, unknown: ReadonlySet<string>): boolean {
+    try {
+      return this.canCall(b, values, unknown)
+    } catch (e) {
+      if (!(e instanceof Failure)) throw e
+      return false
+    }
   }
 
   all(cmds: Command[]) {
@@ -240,6 +263,20 @@ class Run {
     this.steps.pop()
   }
 }
+
+/** Where a parameter's value comes from: the page, an enum's cases, a range, `true` or `false`, or typed (a `string` or `nat` input). */
+export type ParamKind = 'page' | 'enum' | 'range' | 'bool' | 'string' | 'nat'
+export function paramsOf(b: Behaviour): { name: string; kind: ParamKind }[] {
+  return b.params.map((name) => {
+    if (name in b.cases[0]) return { name, kind: 'enum' }
+    if (b.enumerated.some((e) => e.name === name)) return { name, kind: 'range' }
+    const g = b.generated.find((g) => g.name === name)
+    if (!g) return { name, kind: 'page' }
+    return { name, kind: g.type === 'bool' ? 'bool' : g.type === 'nat' ? 'nat' : 'string' }
+  })
+}
+/** The inputs that are typed in the debugger: `string`s and `nat`s. */
+const typedOf = (b: Behaviour) => paramsOf(b).filter((p) => p.kind === 'string' || p.kind === 'nat').map((p) => p.name)
 
 function one(root: ParentNode, node: Pattern, where: Where, what = ''): HTMLElement {
   const found = elements(root, node)
@@ -373,7 +410,17 @@ function walkOnce(run: Run, variants: Variant[], walkSeed: number, steps: number
  * Where the debugger has got to: the app after some steps, and the failure it stopped at, if one did. `behaviours`
  * lists every behaviour, written with its parameters (`toggle_item(desc, checked)`), and whether it can run now.
  */
-export type Stop = { app: app.App; failure?: Omit<FailureReport, 'walk'>; problem?: string; behaviours(): { name: string; can: boolean }[] }
+export type Stop = { app: app.App; failure?: Omit<FailureReport, 'walk'>; problem?: string; behaviours(): Listed[] }
+/** A behaviour, as the debugger lists it after a step: whether it can run, and for its form, the values it can run with. */
+export type Listed = {
+  name: string
+  can: boolean
+  params: { name: string; kind: ParamKind }[]
+  /** a value of `param`, as the spec writes it */
+  describe(param: string, v: unknown): string
+  /** see `Run.choices` */
+  choices(typed: Values): { values: Values; elements: Element[] }[]
+}
 
 /**
  * The walk the report shows for `seed`, as the debugger steps through it: run as `--walks 1` does, then shrunk if it
@@ -389,7 +436,14 @@ export function debugWalk(src: string, file: string, html: string, seed: number,
     calls: plan.map(call),
     at(k) {
       const run = fresh(html, invariants, walkSeed, undefined, true)
-      const behaviours = () => declared.map((b) => ({ name: `${b.name}(${b.params.join(', ')})`, can: run.canRun(b) }))
+      const behaviours = (): Listed[] =>
+        declared.map((b) => ({
+          name: `${b.name}(${b.params.join(', ')})`,
+          can: run.canRun(b),
+          params: paramsOf(b),
+          describe: b.describe,
+          choices: (typed) => run.choices(b, typed),
+        }))
       try {
         run.checkInvariants('on page load')
         for (const [i, s] of plan.slice(0, k).entries())
