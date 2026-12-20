@@ -706,7 +706,7 @@ attributes can be any of these (`Side.right`), because they're the page's words.
 
 ## Running
 
-`npx tsx src/cli.ts app.spec app.html [--walks N] [--steps N] [--seed N]`
+`npx tsx src/cli.ts app.spec app.html [--walks N] [--steps N] [--seed N] [--debug]`
 
 The runner takes **walks**: each opens a fresh copy of the app, with empty storage, then runs
 up to `--steps` behaviours (20 by default), one after another. There are 20 walks by
@@ -755,14 +755,28 @@ to build a state for it: the walks get there. `examples/tickets.spec` is written
 - Exit code 0: everything passed. 1: something failed, or was never checked. 2: wrong usage,
   or a mistake in the spec.
 
+### The debugger
+
+`--debug` opens the walk `--seed` gives (one is picked and printed without it) in a browser
+window, shrunk as the report shows it: the app on the left, the steps on the right. It runs
+until the window is closed. `DEBUGGER.md` describes it in full.
+
+- Choosing a step shows the app after it, replayed from a fresh copy. The app is paused
+  there: clicking it lets it be used freely.
+- **Exploring**: from any step, the panel lists the behaviours that can run, and a form
+  chooses one's values (from the page, an enum, typed, or `_` for the runner to pick).
+  Running it adds the step to the exploration, after which more can be added, also after
+  a failure.
+
 ## Implementation
 
 None of this is part of the language.
 
 | File | What it does |
 |---|---|
-| `src/cli.ts` | Reads the files, prints the results. |
-| `src/browser.ts` | Opens a browser and loads the rest into an empty page. |
+| `src/cli.ts` | Reads the files, prints the results, or opens the debugger. |
+| `src/browser.ts` | Opens a browser and loads the rest into an empty page: hidden for a run, in a window for the debugger. |
+| `src/debug.ts` | The debugger's panel (see `DEBUGGER.md`). |
 | `src/run.ts` | Runs a spec: walks of behaviours, one command at a time, and shrinks a failure. |
 | `src/app.ts` | Opens the app in an iframe, and acts on it. |
 | `src/dom.ts` | Finds the elements that match a pattern, and reads their values. |

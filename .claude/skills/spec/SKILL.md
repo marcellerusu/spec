@@ -61,6 +61,7 @@ Each walk starts from a fresh page and runs up to 20 behaviours (`--steps N`), o
 - `never checked` lists what no walk checked: a behaviour (or one enum case of it) whose `where` never held, or an invariant whose `where` never matched. It counts as a failure.
 - `in some_invariant, after click`: an invariant broke, and that's the action that did it.
 - The last line counts walks and steps, and has the seed.
+- `--debug` opens a walk (`--seed N`) in a browser window, to step through it and explore other steps from any of them (`DEBUGGER.md`). It's for a person: it waits until the window is closed, so don't run it yourself. Suggest it, with the `rerun:` seed, when the user wants to see or understand a failure.
 
 ## Example
 

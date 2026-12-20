@@ -49,4 +49,11 @@ npx playwright install chromium
 npx tsx src/cli.ts app.spec app.html [--walks N] [--steps N] [--seed N]
 ```
 
-The language is in `SPEC.md`. Examples are in `examples/`.
+To step through a walk in a browser window, and explore what else the app does from any
+step, add `--debug`, with the seed from a `rerun:` line:
+
+```
+npx tsx src/cli.ts counter.spec counter.html --seed 1932916047 --steps 6 --debug
+```
+
+The language is in `SPEC.md`, the debugger in `DEBUGGER.md`. Examples are in `examples/`.

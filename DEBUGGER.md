@@ -11,6 +11,9 @@ npx tsx src/cli.ts app.spec app.html [--seed N] [--steps N] --debug
 
 ## Implemented
 
+`--debug` is documented in `SPEC.md` (Running, The debugger, and the Implementation table), `README.md`, and the spec
+skill, which tells an agent not to run it itself: it waits for the window to be closed.
+
 - **`--debug` opens walk `--seed`**, run as `rerun` runs it (`--walks 1`) and shrunk if it fails: the same steps the
   report prints. Without `--seed` it picks one and prints it. It ignores `--walks`. Closing the window ends it.
 - **The app on the left, a panel on the right**: the seed, ← back / next →, and the steps as calls in the spec's
@@ -171,7 +174,6 @@ Roughly in order, one small step at a time:
 2. Show the spec's source in the panel, with the current behaviour highlighted. Needs positions kept from the parser
    to the compiled conditions.
 3. Hover a condition to highlight the elements it matches.
-4. Document `--debug` in `SPEC.md` (Running, and the Implementation table) and `README.md`.
 
 Stepping forward at random from the last step, as the CLI's walk would, was dropped: the debugger shows the shrunk
 walk, so its random numbers no longer line up with the walk's, and after a failure there's nothing to step from.
