@@ -17,7 +17,8 @@ behaviour cell(x: nat, y: nat) where some(<li data-x={x} data-y={y} />) {}
 behaviour name(s: string, n: nat) where some(<li>{s}</li>) and none(<li data-x={n}>{s}</li>) {}
 behaviour mode(m: Mode, on: bool) where on == true {}
 behaviour row(y: nat) where some(<i data-y={y} />) {}
-behaviour many(n: nat) where some(<b data-n={n} />) {}`
+behaviour many(n: nat) where some(<b data-n={n} />) {}
+behaviour boom() { assert some(<p />) }`
 
 let browser: Browser
 let page: Page
@@ -143,4 +144,49 @@ test(`the fold control is wide, and "…" can be clicked across the whole row`, 
   assert.ok(more.width > list.width - 10)
   await page.mouse.click(more.x + more.width - 10, more.y + more.height / 2) // its right end
   assert.equal(await page.locator('.el').count(), 7)
+})
+
+const step = (k: number) => page.locator('li.step').filter({ hasText: new RegExp(`^${k}\\s`) })
+const run = () => page.getByRole('button', { name: 'run', exact: true }).click()
+
+test('running a step adds it to the exploration, with the values left _ picked, and closes the form', async () => {
+  await page.getByRole('button', { name: 'cell(x, y)' }).click()
+  await field('x').click()
+  await option('x', /^1\s+1 element$/).click()
+  await run()
+  await page.getByText('can run after step 1').waitFor()
+  assert.equal(await step(1).innerText(), '1  cell(x: 1, y: 0)')
+  assert.equal(await page.getByText('cell(x: 1, y: 0)', { exact: true }).count(), 0) // the form is closed
+  // s from the page, n made up: with which the where holds
+  await page.getByRole('button', { name: 'name(s, n)' }).click()
+  await run()
+  await page.getByText('can run after step 2').waitFor()
+  assert.match(await step(2).innerText(), /^2\s+name\(s: "[abc]", n: \d+\)$/)
+})
+
+test('a step that fails is shown, and the exploration goes on after it', async () => {
+  await page.getByRole('button', { name: 'boom()' }).click()
+  await run()
+  await page.getByText('can run after step 3').waitFor()
+  assert.equal(await page.getByText(/^assert failed/).isVisible(), true)
+  await page.getByRole('button', { name: 'mode(m, on)' }).click()
+  await run()
+  await page.getByText('can run after step 4').waitFor()
+  assert.equal(await step(3).evaluate((e) => getComputedStyle(e).color), 'rgb(187, 0, 0)')
+  assert.equal(await page.getByText(/^assert failed/).count(), 0) // step 4 didn't fail
+})
+
+test('adding a step in the middle of the exploration asks to throw away the rest', async () => {
+  await step(1).click()
+  await page.getByText('can run after step 1').waitFor()
+  await page.getByRole('button', { name: 'boom()' }).click()
+  await run()
+  await page.getByText('Throw away the rest of this exploration to add a step here?').waitFor()
+  await page.getByRole('button', { name: 'cancel' }).click()
+  assert.equal(await step(4).count(), 1)
+  await run()
+  await page.getByRole('button', { name: 'throw it away and add' }).click()
+  await page.getByText('can run after step 2').waitFor()
+  assert.equal(await step(2).innerText(), '2  boom()')
+  assert.equal(await step(3).count(), 0)
 })

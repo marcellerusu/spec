@@ -132,6 +132,19 @@ class Run {
     for (const found of findAll(this.app.doc, b.node)) for (const inputs of b.cases) for (const choice of choices) yield { ...found, ...inputs, ...choice }
   }
 
+  /** See `Listed.make`. */
+  make(b: Behaviour, chosen: Values, typed: Values): WalkStep | undefined {
+    const unknown = typedOf(b).filter((name) => !(name in typed))
+    const making = b.generated.filter((g) => unknown.includes(g.name))
+    const choices = shuffle([...this.listed(b)].filter((v) => Object.entries(chosen).every(([k, x]) => v[k] === x)), Math.random)
+    for (const v of choices)
+      // a made-up value can be one the `where` rules out: try a few
+      for (let tries = 0; tries < (making.length ? 20 : 1); tries++) {
+        const values = { ...v, ...typed, ...generate(making, Math.random) }
+        if (this.passes(b, values, new Set())) return { b, name: nameOf(b, values), values }
+      }
+  }
+
   /** `canCall`, where a `where` that fails the run doesn't pass. */
   passes(b: Behaviour, values: Values, unknown: ReadonlySet<string>): boolean {
     try {
@@ -406,11 +419,15 @@ function walkOnce(run: Run, variants: Variant[], walkSeed: number, steps: number
 
 // ---- the debugger -------------------------------------------------------------
 
+/** A step, to the debugger: a behaviour and its values. */
+export type DebugStep = WalkStep
+
 /**
- * Where the debugger has got to: the app after some steps, and the failure it stopped at, if one did. `behaviours`
- * lists every behaviour, written with its parameters (`toggle_item(desc, checked)`), and whether it can run now.
+ * Where the debugger has got to: the app after some steps. `failure` is the shown step's, if it failed; a failure
+ * doesn't stop the steps after it, and `failed` says which steps failed, 0 being page load. `behaviours` lists every
+ * behaviour, written with its parameters (`toggle_item(desc, checked)`), and whether it can run now.
  */
-export type Stop = { app: app.App; failure?: Omit<FailureReport, 'walk'>; problem?: string; behaviours(): Listed[] }
+export type Stop = { app: app.App; failure?: Omit<FailureReport, 'walk'>; failed: number[]; problem?: string; behaviours(): Listed[] }
 /** A behaviour, as the debugger lists it after a step: whether it can run, and for its form, the values it can run with. */
 export type Listed = {
   name: string
@@ -420,44 +437,67 @@ export type Listed = {
   describe(param: string, v: unknown): string
   /** see `Run.choices` */
   choices(typed: Values): { values: Values; elements: Element[] }[]
+  /**
+   * A step calling it with the values `chosen` and `typed`, and the others (`_`) picked or made up at random, fresh
+   * each time: one with which it can run. Undefined if there's none.
+   */
+  make(chosen: Values, typed: Values): DebugStep | undefined
 }
 
 /**
  * The walk the report shows for `seed`, as the debugger steps through it: run as `--walks 1` does, then shrunk if it
- * fails. `at(k)` is a fresh app after its first `k` steps, kept open: the caller closes it.
+ * fails. `at(k, plan)` is a fresh app after the first `k` steps of `plan` (the walk's, or an exploration's), kept
+ * open: the caller closes it.
  */
-export function debugWalk(src: string, file: string, html: string, seed: number, steps: number): { calls: string[]; at(k: number): Stop } {
+export function debugWalk(src: string, file: string, html: string, seed: number, steps: number) {
   const { invariants, variants } = prepare(src, file)
   const walkSeed = seed >>> 0
   const { walk, found } = walkOnce(fresh(html, invariants, walkSeed), variants, walkSeed, steps)
-  const plan = found ? shrink(() => fresh(html, invariants, walkSeed), found, true).walk : walk
+  const plan: DebugStep[] = found ? shrink(() => fresh(html, invariants, walkSeed), found, true).walk : walk
   const declared = [...new Set(variants.map((v) => v.b))] // in the order the spec declares them
+  const listedName = (b: Behaviour) => `${b.name}(${b.params.join(', ')})`
   return {
+    steps: plan,
     calls: plan.map(call),
-    at(k) {
+    /** a step as a call in the spec's syntax */
+    text: call,
+    at(k: number, steps: DebugStep[] = plan): Stop {
       const run = fresh(html, invariants, walkSeed, undefined, true)
       const behaviours = (): Listed[] =>
         declared.map((b) => ({
-          name: `${b.name}(${b.params.join(', ')})`,
+          name: listedName(b),
           can: run.canRun(b),
           params: paramsOf(b),
           describe: b.describe,
           choices: (typed) => run.choices(b, typed),
+          make: (chosen, typed) => run.make(b, chosen, typed),
         }))
-      try {
-        run.checkInvariants('on page load')
-        for (const [i, s] of plan.slice(0, k).entries())
-          // a replay of the same steps, from the same seed, does the same: unless the app has randomness that isn't seeded
-          if (run.step({ ...s }) === 'disabled') return { app: run.app, behaviours, problem: `step ${i + 1} can't happen this time: its \`where\` doesn't hold` }
-        return { app: run.app, behaviours }
-      } catch (e) {
-        if (!(e instanceof Failure)) {
-          run.app.close()
-          throw e
+      const failed: number[] = []
+      let failure: Stop['failure']
+      // each step, from page load (0): a failure is kept, and the next step goes on from there
+      const attempt = (i: number, f: () => void) => {
+        try {
+          f()
+        } catch (e) {
+          if (!(e instanceof Failure)) {
+            run.app.close()
+            throw e
+          }
+          failed.push(i)
+          if (i === k) {
+            const { failure: fail, steps, errors, readsHover } = caught(run, e, [])
+            failure = { message: fail.message, where: fail.where, steps, errors, readsHover }
+          }
         }
-        const { failure, steps, errors, readsHover } = caught(run, e, [])
-        return { app: run.app, behaviours, failure: { message: failure.message, where: failure.where, steps, errors, readsHover } }
       }
+      attempt(0, () => run.checkInvariants('on page load'))
+      for (const [i, s] of steps.slice(0, k).entries()) {
+        let outcome = 'ok' as Outcome
+        attempt(i + 1, () => void (outcome = run.step({ ...s })))
+        // a replay of the same steps, from the same seed, does the same: unless the app has randomness that isn't seeded
+        if (outcome === 'disabled') return { app: run.app, behaviours, failed, problem: `step ${i + 1} can't happen this time: its \`where\` doesn't hold` }
+      }
+      return { app: run.app, behaviours, failed, failure }
     },
   }
 }

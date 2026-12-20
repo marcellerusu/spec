@@ -90,12 +90,16 @@ test('exploring from a step opens a tab, and lists the behaviours that can run a
 })
 
 test('exploring from another step asks before closing the exploration', async () => {
+  // (only from the seed's steps)
+  assert.equal(await page.getByRole('button', { name: 'explore' }).count(), 0)
+  await page.locator('.tab').filter({ hasText: 'seed' }).click()
   await step(0).hover()
   await step(0).getByRole('button', { name: 'explore' }).click()
   await page.getByText('Close the exploration from step 1 and explore from step 0?').waitFor()
   await page.getByRole('button', { name: 'cancel' }).click()
   assert.equal(await page.getByText('Close the exploration').count(), 0)
-  assert.equal(await page.getByText('can run after step 1').isVisible(), true)
+  await page.locator('.tab').filter({ hasText: 'exploration' }).click()
+  await page.getByText('can run after step 1').waitFor()
 })
 
 test(`closing the exploration goes back to the seed's steps`, async () => {

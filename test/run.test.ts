@@ -670,6 +670,21 @@ describe('walks', () => {
     assert.deepEqual(await listed(LIST.replace('<ul></ul>', '<ul><li>x</li></ul>')), ['add(s)', 'click_item(s)', 'add_new(s)', 'count(n)', 'flagged(on)'])
   })
 
+  test('an exploration goes on after a step that fails, and a step is made from the values chosen and typed', async () => {
+    const html = `<!doctype html><body>${LIST}</body>`
+    const r = await runner.page.evaluate(([src, html]) => {
+      const walk = (globalThis as any).runner.debugWalk(src, 'a.spec', html, 7, 20)
+      const n = walk.steps.length // its last step fails
+      const start = walk.at(0)
+      const made = start.behaviours().find((b: any) => b.name === 'add(s)').make({}, { s: 'typed' })
+      start.app.close()
+      const stop = walk.at(n + 1, [...walk.steps, made])
+      stop.app.close()
+      return { n, failed: stop.failed, failure: stop.failure, made: walk.text(made) }
+    }, [ADD + CLICK_ITEM, html])
+    assert.deepEqual([r.failed, r.failure, r.made], [[r.n], undefined, 'add(s: "typed")'])
+  })
+
   test('a walk ends when nothing can happen', async () => {
     const { results, steps } = await walk(`<p>`, `behaviour b() where some(<b />) {}`, 3, 10)
     assert.deepEqual([results[0].passed, steps], [0, 0])

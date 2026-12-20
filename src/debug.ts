@@ -7,14 +7,14 @@
 //
 // Exploring: hovering a step shows an "explore" button, which opens an exploration from that step, in a tab of its
 // own. It lists the behaviours that can run after the step shown. There is one exploration at a time. Choosing one
-// opens a form for its values, under the list.
+// opens a form for its values, under the list, and running it adds the step to the exploration.
 
 import type { Values } from './commands.ts'
-import { debugWalk, type Listed, type Stop } from './run.ts'
+import { debugWalk, type DebugStep, type Listed, type Stop } from './run.ts'
 
 export function debug(src: string, file: string, html: string, seed: number, steps: number) {
   const walk = debugWalk(src, file, html, seed, steps)
-  const last = walk.calls.length
+  const last = walk.steps.length
 
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', css = '') => {
     const e = document.createElement(tag)
@@ -73,28 +73,35 @@ export function debug(src: string, file: string, html: string, seed: number, ste
   let shown: Stop | undefined
   let at = last
   let detached = false
-  /** the step the exploration starts from, if there is one */
-  let exploration: number | undefined
+  /** the exploration, if there is one: the seed's step it starts from, and the steps run in it after that */
+  let exploration: { from: number; steps: DebugStep[] } | undefined
   /** whether the panel shows the exploration, not the seed's walk */
   let exploring = false
-  /** a step the user asked to explore from while another exploration is open: they confirm closing that one first */
-  let confirming: number | undefined
+  /** a question the user answers before something that throws work away */
+  let asking: { text: string; yes: string; then: () => void } | undefined
   /** the behaviours that can run after the shown step, and those that can't: worked out once for each step */
   let listed: { can: Listed[]; cannot: Listed[] } | undefined
   /**
    * the behaviour whose form is open: the values chosen from a list, what's typed for each `string` and `nat`, and
    * which dropdown is open
    */
-  let form: { name: string; chosen: Values; typed: Record<string, string>; open?: string; unfolded?: { value: unknown; shown: number } } | undefined
+  let form:
+    | { name: string; chosen: Values; typed: Record<string, string>; open?: string; unfolded?: { value: unknown; shown: number }; error?: { for: string; text: string } }
+    | undefined
   /** the values the form's behaviour can run with, for what's typed: worked out again when the behaviour, the step or that changes */
   let choices: { key: string; found: ReturnType<Listed['choices']> } | undefined
   let page = 0
   let pageSize = 1
   let cannotOpen = false
 
+  /** the steps the panel shows: the seed's walk, or the exploration's */
+  const plan = () => (exploring ? [...walk.steps.slice(0, exploration!.from), ...exploration!.steps] : walk.steps)
+  /** the last of them */
+  const end = () => (exploring ? exploration!.from + exploration!.steps.length : last)
+
   const go = (k: number) => {
     shown?.app.close()
-    shown = walk.at(k)
+    shown = walk.at(k, plan())
     at = k
     listed = undefined
     form = undefined
@@ -135,25 +142,49 @@ export function debug(src: string, file: string, html: string, seed: number, ste
   // the app can still be scrolled while it's paused
   overlay.onwheel = (e) => shown!.app.doc.defaultView!.scrollBy(e.deltaX, e.deltaY)
 
+  /** Asks before `then`, which throws work away. */
+  function ask(text: string, yes: string, then: () => void) {
+    asking = { text, yes, then }
+    draw()
+  }
+
+  /** Opens an exploration from the seed's step `k`, or the one there is from it; another one is closed, if the user says so. */
   function explore(k: number) {
-    if (exploration !== undefined && exploration !== k) {
-      confirming = k
-      return draw()
-    }
-    exploration = k
+    if (exploration && exploration.from !== k)
+      return ask(`Close the exploration from step ${exploration.from} and explore from step ${k}?`, 'close it and explore', () => {
+        exploration = undefined
+        explore(k)
+      })
+    exploration ??= { from: k, steps: [] }
     exploring = true
-    confirming = undefined
-    form = undefined
-    if (at !== k) go(k)
-    else draw()
+    go(k)
   }
 
   function close() {
     exploration = undefined
     exploring = false
-    confirming = undefined
-    form = undefined
-    draw()
+    go(Math.min(at, last))
+  }
+
+  /** Shows the seed's walk, or the exploration, at the step shown if it has it. */
+  function show(exploration: boolean) {
+    exploring = exploration
+    go(Math.min(at, end()))
+  }
+
+  /**
+   * Adds `step` after the shown one. In the middle of the exploration, that throws away the rest of it, if the user
+   * says so; before its start, it starts from the shown step.
+   */
+  function add(step: DebugStep) {
+    const ex = exploration!
+    const put = () => {
+      if (at < ex.from) exploration = { from: at, steps: [step] }
+      else ex.steps = [...ex.steps.slice(0, at - ex.from), step]
+      go(at + 1)
+    }
+    if (at < end()) ask('Throw away the rest of this exploration to add a step here?', 'throw it away and add', put)
+    else put()
   }
 
   /** Outlines `els` over the app. */
@@ -192,8 +223,8 @@ export function debug(src: string, file: string, html: string, seed: number, ste
 
   function redraw() {
     panel.replaceChildren()
-    if (exploration !== undefined) panel.append(tabs())
-    if (confirming !== undefined) panel.append(confirm(confirming))
+    if (exploration) panel.append(tabs())
+    if (asking) panel.append(question(asking))
 
     // the steps scroll, and the list of behaviours sits under them
     const scroller = el('div', '', `flex: 1 1 0; min-height: 0; overflow: auto${exploring ? '; display: flex; flex-direction: column-reverse' : ''}`)
@@ -212,25 +243,30 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     const dim = detached ? 'opacity: 0.4' : ''
     const steps = el('div', '', dim)
     // an exploration starts from its step: the seed's steps after it aren't part of it
-    const end = exploring ? exploration! : last
     const nav = el('div', '', 'margin: 8px 0')
     const move = (text: string, to: number) => {
       const b = button(text, () => go(to))
-      b.disabled = to < 0 || to > end
+      b.disabled = to < 0 || to > end()
       return b
     }
     nav.append(move('← back', at - 1), ' ', move('next →', at + 1))
     steps.append(nav)
 
     const list = el('ol', '', 'list-style: none; padding: 0; margin: 0')
-    for (const [i, name] of ['page load', ...walk.calls].slice(0, end + 1).entries()) {
-      const item = el('li', '', `display: flex; align-items: center; gap: 8px; padding: 2px 4px; cursor: pointer${i === at ? '; background: #ffe58a' : ''}`)
+    for (const [i, name] of ['page load', ...plan().map(walk.text)].entries()) {
+      // the exploration's own steps are marked; a step that failed is red
+      const mine = exploring && i > exploration!.from
+      const css = `display: flex; align-items: center; gap: 8px; padding: 2px 4px; cursor: pointer${i === at ? '; background: #ffe58a' : ''}${mine ? '; box-shadow: inset 3px 0 0 #2357c6' : ''}${shown!.failed.includes(i) ? '; color: #b00' : ''}`
+      const item = el('li', '', css)
       item.className = 'step'
       item.append(el('span', `${i}  ${name}`, 'flex: 1; white-space: pre-wrap'))
-      const ex = button('explore', () => explore(i), 'font: 12px/1 system-ui, sans-serif; padding: 4px 8px')
-      ex.className = 'explore'
-      ex.onclick = (e) => (e.stopPropagation(), explore(i))
-      item.append(ex)
+      // (only from the seed's steps: an exploration doesn't branch off another)
+      if (!exploring) {
+        const ex = button('explore', () => explore(i), 'font: 12px/1 system-ui, sans-serif; padding: 4px 8px')
+        ex.className = 'explore'
+        ex.onclick = (e) => (e.stopPropagation(), explore(i))
+        item.append(ex)
+      }
       item.onclick = () => go(i)
       list.append(item)
     }
@@ -277,44 +313,46 @@ export function debug(src: string, file: string, html: string, seed: number, ste
       t.onclick = onclick
       return t
     }
-    bar.append(tab(`seed ${seed}`, !exploring, () => ((exploring = false), draw())))
-    const t = tab('exploration', exploring, () => {
-      exploring = true
-      if (at > exploration!) go(exploration!)
-      else draw()
-    })
+    bar.append(tab(`seed ${seed}`, !exploring, () => show(false)))
+    const t = tab('exploration', exploring, () => show(true))
     const x = button('×', close, 'border: 0; background: transparent; cursor: pointer; padding: 0 2px; font: inherit')
     x.className = 'close'
     x.setAttribute('aria-label', 'close the exploration')
     x.onclick = (e) => (e.stopPropagation(), close())
     t.append(x)
-    const from = exploration === 0 ? 'page load' : walk.calls[exploration! - 1]
-    const note = el('div', `from step ${exploration}: ${from}`, 'position: absolute; top: 100%; left: 8px; right: 8px; z-index: 1; margin-top: 2px; padding: 4px 8px; white-space: pre-wrap; font-weight: normal; background: #333; color: #fff; border-radius: 4px; pointer-events: none')
+    const { from: k } = exploration!
+    const from = k === 0 ? 'page load' : walk.text(walk.steps[k - 1])
+    const note = el('div', `from step ${k}: ${from}`, 'position: absolute; top: 100%; left: 8px; right: 8px; z-index: 1; margin-top: 2px; padding: 4px 8px; white-space: pre-wrap; font-weight: normal; background: #333; color: #fff; border-radius: 4px; pointer-events: none')
     note.className = 'note'
     t.append(note)
     bar.append(t)
     return bar
   }
 
-  /** Asks before closing the open exploration to start one from step `k`. */
-  function confirm(k: number) {
-    const box = el('div', `Close the exploration from step ${exploration} and explore from step ${k}?`, 'flex: 0 0 auto; margin: 8px; padding: 8px; background: #fff7d6; border: 1px solid #c9a400; border-radius: 4px; display: flex; flex-direction: column; gap: 6px; font: 13px/1.4 system-ui, sans-serif')
+  /** The question asked before throwing work away: yes does it, cancel doesn't. In the panel: Playwright dismisses a browser's dialogs. */
+  function question({ text, yes, then }: NonNullable<typeof asking>) {
+    const box = el('div', text, 'flex: 0 0 auto; margin: 8px; padding: 8px; background: #fff7d6; border: 1px solid #c9a400; border-radius: 4px; display: flex; flex-direction: column; gap: 6px; font: 13px/1.4 system-ui, sans-serif')
     const buttons = el('div', '', 'display: flex; gap: 6px')
     buttons.append(
-      button('close it and explore', () => ((exploration = undefined), explore(k))),
-      button('cancel', () => ((confirming = undefined), draw())),
+      button(yes, () => ((asking = undefined), then())),
+      button('cancel', () => ((asking = undefined), draw())),
     )
     box.append(buttons)
     return box
   }
 
-  /** The behaviours that can run after the shown step, a page at a time, and those that can't, folded. Then the form of the one chosen. */
-  function behaviours(dock: HTMLElement) {
+  /** The behaviours that can run after the shown step, and those that can't: worked out once for each step. */
+  function listing() {
     if (!listed) {
       const all = shown!.behaviours()
       listed = { can: all.filter((b) => b.can), cannot: all.filter((b) => !b.can) }
     }
-    const { can, cannot } = listed
+    return listed
+  }
+
+  /** The behaviours that can run after the shown step, a page at a time, and those that can't, folded. Then the form of the one chosen. */
+  function behaviours(dock: HTMLElement) {
+    const { can, cannot } = listing()
     dock.append(el('div', `can run after step ${at}`, 'font-weight: bold; margin-bottom: 4px'))
     const pages = Math.max(1, Math.ceil(can.length / pageSize))
     const chosen = can.findIndex((b) => b.name === form?.name)
@@ -435,7 +473,20 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     box.append(el('div', `${b.name.slice(0, b.name.indexOf('('))}(${shown.join(', ')})`, 'color: #2357c6; white-space: pre-wrap; padding-top: 4px; border-top: 1px solid #eee'))
     const can = !notNat.size && !red.size && found.some((c) => fits(c))
     const why = notNat.size ? `can't run: a nat is a whole number, 0 or more` : red.size ? `can't run: a value in red is ruled out by what's typed` : can ? 'can run' : `can't run: its \`where\` doesn't hold with these values`
-    box.append(el('div', why, `font: 12px/1.4 system-ui, sans-serif; color: ${can ? '#1d6b37' : '#a3170f'}`))
+    const foot = el('div', '', 'display: flex; align-items: center; gap: 10px')
+    // a value left _ is picked or made up now, fresh each time, and stored with the step
+    const run = button('run', () => {
+      const step = b.make(f.chosen, typed)
+      if (!step) return ((f.error = { for: now, text: `can't run: no value could be made up for a _ with which its \`where\` holds` }), draw())
+      add(step)
+    }, 'font: inherit; padding: 2px 14px; cursor: pointer')
+    // (not while detached: the app may not be as the step left it)
+    run.disabled = !can || detached
+    // an error is about the values it was for
+    const now = JSON.stringify([f.chosen, f.typed])
+    const error = f.error?.for === now ? f.error.text : undefined
+    foot.append(run, el('span', error ?? why, `font: 12px/1.4 system-ui, sans-serif; color: ${can && !error ? '#1d6b37' : '#a3170f'}`))
+    box.append(foot)
     return box
   }
 

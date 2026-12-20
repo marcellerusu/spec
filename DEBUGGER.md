@@ -34,10 +34,13 @@ npx tsx src/cli.ts app.spec app.html [--seed N] [--steps N] --debug
     in a tab of its own beside the seed's. Hovering the tab says which step it starts from, and shows an × that
     closes it.
   - There is one exploration at a time. Exploring from another step asks first: "Close the exploration from step 3
-    and explore from step 5?". The question is in the panel, not a browser dialog, because Playwright dismisses
-    those by itself.
-  - The exploration's tab shows the seed's steps up to the one it starts from, scrolling like a terminal, with the
-    newest at the bottom. The seed's later steps aren't part of it. Any of its steps can still be chosen.
+    and explore from step 5?". Questions are in the panel, not a browser dialog, because Playwright dismisses those
+    by itself.
+  - The exploration's tab shows the seed's steps up to the one it starts from, then its own steps, marked with a blue
+    edge, scrolling like a terminal, with the newest at the bottom. The seed's later steps aren't part of it. Any of
+    its steps can still be chosen. Explore buttons are only on the seed's tab: an exploration doesn't branch off
+    another.
+  - Switching tabs replays the other one at the step shown, if it has it, and otherwise at its last step.
   - Under the steps, anchored at the bottom: **"can run after step k"**, the behaviours that can run after the step
     shown, one row each, written with their parameters (`toggle_item(desc, checked)`), in the order the spec declares
     them. A page holds as many rows as fit in half the panel, with pages to move between. Those that can't run are
@@ -48,7 +51,7 @@ npx tsx src/cli.ts app.spec app.html [--seed N] [--steps N] --debug
     calling another behaviour needs that one's `where` to hold too, except when the behaviour has a `string` or `nat`
     input: building the body needs its value. A `where` that fails the run (a computed `nat` was negative) doesn't pass.
 - **The form.** Choosing a behaviour in the list opens a form for its values, under the list; choosing it again closes
-  it. Each value starts as `_`. Nothing can be run yet.
+  it. Each value starts as `_`.
   - A value from the page has a dropdown of the values it can have, each saying how many elements give it. Its
     elements are folded under it, even when there's only one: "▸ 16" opens them, 5 at a time, with "…" for 5 more.
     One value is open at a time.
@@ -65,6 +68,15 @@ npx tsx src/cli.ts app.spec app.html [--seed N] [--steps N] --debug
     the `where` can't hold whatever the other values are. A red value doesn't narrow the others.
   - Under the values: the step as it would be written (`cell(x: 0, y: _)`), and whether it can run with them, or why
     not: a red value, a `nat` that isn't one, or a `where` that doesn't hold with these values together.
+- **Running the step.** **run** adds the step after the one shown, and the form closes. A value left `_` is picked
+  now, at random and fresh each time: a value from a list among those that go with the others, and a `string` or
+  `nat` made up as a walk makes one up (if the `where` rules it out, it tries again, up to 20 times). The step keeps
+  the values, so it replays exactly. Run can't be pressed while the app is detached, since it may not be as the step
+  left it.
+  - In the middle of the exploration (or on the seed's steps before its start), it asks first: "Throw away the rest
+    of this exploration to add a step here?".
+  - A step that fails shows its failure, as the seed's do, and is red in the list. The exploration goes on after it:
+    a replay doesn't stop at a failure, so a broken invariant can keep failing the steps after it.
 
 ### How
 
@@ -76,7 +88,7 @@ npx tsx src/cli.ts app.spec app.html [--seed N] [--steps N] --debug
 | `src/browser.ts` | `openDebugger`: a visible browser, 1720×840. It waits for the window to close. `load` is exported for tests. |
 | `src/cli.ts` | The `--debug` flag. |
 | `src/lang/compile.ts` | A behaviour's `guard(values, unknown)` leaves out the parts of `where` that read a parameter in `unknown`. It has `params`, its parameters' names, and `describe(param, v)`, a value as the spec writes it. |
-| `src/run.ts` | `Run.canRun(b)`: whether `b` can run now, as above. `Run.choices(b, typed)`: every choice of the values from a list that `b` can run with, given what's typed, each with the elements that give its page values. `paramsOf(b)`: where each parameter's value comes from. Each stop of `debugWalk` has `behaviours()`: every behaviour, whether it can run there, and its `choices`. |
+| `src/run.ts` | `Run.canRun(b)`: whether `b` can run now, as above. `Run.choices(b, typed)`: every choice of the values from a list that `b` can run with, given what's typed, each with the elements that give its page values. `Run.make(b, chosen, typed)`: a step with the values left `_` picked or made up. `paramsOf(b)`: where each parameter's value comes from. `debugWalk(...).at(k, plan)` replays the first `k` steps of a plan (the seed's, or an exploration's), going on after a failure; its stop has `failed`, the steps that failed, and `behaviours()`: every behaviour, whether it can run there, its `choices` and `make`. |
 
 Tests: `test/run.test.ts` checks that the debugger loads exactly the steps the report prints, and that only the last
 one fails. `test/debug.test.ts` drives the panel with Playwright's keyboard and mouse, which send trusted events
@@ -86,7 +98,9 @@ checks its list and the folded "can't run", asks before exploring from another s
 checks which behaviours can run on a page, with a `where` part that reads a string left out, and bools and ranges tried.
 `test/explore.test.ts` drives the form: grouped values and their elements, outlining them in the app, narrowing and
 filling in, choosing an element, a typed value turning another red, a `nat` that isn't one, enum and `bool`
-dropdowns, elements folded 5 at a time, and a long dropdown keeping its scroll when it's drawn again.
+dropdowns, elements folded 5 at a time, a long dropdown keeping its scroll when it's drawn again, running steps (with
+`_` picked), a failing step and the steps after it, and adding in the middle. `test/run.test.ts`
+checks that a replay goes on after a failure, and that `make` keeps typed values.
 
 Normal runs are unchanged: with the same seeds, every example prints the same report as before.
 
@@ -105,8 +119,8 @@ Decided, and not built yet unless it's under Implemented:
   to k, then the steps run in it. One exploration at a time (see Implemented). A failed step can be explored from:
   that's probably the most useful case. A failure doesn't stop an exploration: its steps can keep failing, which may
   be what reproduces a case.
-- **Editing a step.** Double-clicking step k edits it: an exploration from step k−1 whose first step is step k, with
-  its values to change.
+- **No editing a step.** To change step k, explore from step k−1. Double-clicking to edit was built and taken out: a
+  single click had to wait to tell it from a double click, which made the debugger feel slow.
 - **Adding a step** in the middle of an exploration asks first: "Throw away the rest of this exploration to add a step
   here?". Yes drops the steps after it; cancel changes nothing.
 - **A step that's run is an ordinary step.** Its values are stored, and it replays like any other.
@@ -154,12 +168,10 @@ Roughly in order, one small step at a time:
 1. The form scrolls as it grows, because the list and the form share half the panel. Look at it again now that
    elements are folded: options were a dropdown that floats over the steps, the list folding into the chosen
    behaviour, or the area growing.
-2. Run the form's step: it's added to the exploration. Adding one in the middle of the exploration, and editing a step
-   by double-clicking it.
-3. Show the spec's source in the panel, with the current behaviour highlighted. Needs positions kept from the parser
+2. Show the spec's source in the panel, with the current behaviour highlighted. Needs positions kept from the parser
    to the compiled conditions.
-4. Hover a condition to highlight the elements it matches.
-5. Document `--debug` in `SPEC.md` (Running, and the Implementation table) and `README.md`.
+3. Hover a condition to highlight the elements it matches.
+4. Document `--debug` in `SPEC.md` (Running, and the Implementation table) and `README.md`.
 
 Stepping forward at random from the last step, as the CLI's walk would, was dropped: the debugger shows the shrunk
 walk, so its random numbers no longer line up with the walk's, and after a failure there's nothing to step from.
