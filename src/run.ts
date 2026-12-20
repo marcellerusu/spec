@@ -278,12 +278,10 @@ export type Options = {
  * `walks` 1.
  */
 export function runSpec(src: string, file: string, html: string, { walks, steps, seed, shrink: shrinks = true }: Options): { results: Result[]; steps: number } {
-  const decls: (Behaviour | Invariant)[] = Object.values(compile(src, file))
-  const invariants = decls.filter((d) => d.kind === 'invariant')
+  const { invariants, variants } = prepare(src, file)
   const results = new Map<string, Result>()
   // counts an invariant each time it holds, and a behaviour each time it gets to its end, also when another one called it
   const passed = (name: string) => results.get(name)!.passed++
-  const variants: Variant[] = decls.filter((d) => d.kind === 'behaviour').flatMap((b) => b.cases.map((inputs) => ({ b, inputs, name: nameOf(b, inputs) })))
   const add = (kind: Result['kind'], decl: string, name: string) => results.set(name, { kind, decl, name, passed: 0, failures: [] })
   for (const { name } of invariants) add('invariant', name, name)
   for (const { b, name } of variants) add('behaviour', b.name, name)
@@ -292,25 +290,12 @@ export function runSpec(src: string, file: string, html: string, { walks, steps,
   const seen = new Set<string>() // failures a walk has dropped steps from: the same one is usually found by many walks
   for (let w = 0; w < walks; w++) {
     const walkSeed = (seed + w) >>> 0
-    // a copy of the app, with the walk's randomness. Each copy starts the same way, so a replay chooses what the walk did
-    const fresh = (passed: (name: string) => void) => new Run(app.open(html, seeded(walkSeed ^ 0x5bd1e995)), invariants, passed, seeded(walkSeed))
-    const run = fresh(passed)
-    const walk: WalkStep[] = []
-    let found: Caught | undefined
-    try {
-      run.checkInvariants('on page load')
-      randomWalk(run, variants, variants[walkSeed % variants.length], walk, steps)
-    } catch (e) {
-      if (!(e instanceof Failure)) throw e
-      found = caught(run, e, walk)
-    } finally {
-      run.app.close()
-      taken += walk.length
-    }
+    const { walk, found } = walkOnce(fresh(html, invariants, walkSeed, passed), variants, walkSeed, steps)
+    taken += walk.length
     if (!found) continue
     let shown = found
     if (shrinks) {
-      shown = shrink(() => fresh(() => {}), found, !seen.has(keyOf(found)))
+      shown = shrink(() => fresh(html, invariants, walkSeed), found, !seen.has(keyOf(found)))
       seen.add(keyOf(found))
     }
     const report: FailureReport = {
@@ -326,6 +311,69 @@ export function runSpec(src: string, file: string, html: string, { walks, steps,
     if (shown.checking) results.get(shown.checking)!.failures.push(report)
   }
   return { results: [...results.values()], steps: taken }
+}
+
+/** The spec's invariants, and every behaviour with each combination of its enum inputs. */
+function prepare(src: string, file: string): { invariants: Invariant[]; variants: Variant[] } {
+  const decls: (Behaviour | Invariant)[] = Object.values(compile(src, file))
+  const invariants = decls.filter((d) => d.kind === 'invariant')
+  const variants = decls.filter((d) => d.kind === 'behaviour').flatMap((b) => b.cases.map((inputs) => ({ b, inputs, name: nameOf(b, inputs) })))
+  return { invariants, variants }
+}
+
+/** A fresh copy of the app, with walk `walkSeed`'s randomness. Each copy starts the same way, so a replay chooses what the walk did. */
+const fresh = (html: string, invariants: Invariant[], walkSeed: number, passed: (name: string) => void = () => {}, pausable = false) =>
+  new Run(app.open(html, seeded(walkSeed ^ 0x5bd1e995), pausable), invariants, passed, seeded(walkSeed))
+
+/** One walk in `run`, which it closes: the steps it took, and the failure it found, if it found one. */
+function walkOnce(run: Run, variants: Variant[], walkSeed: number, steps: number): { walk: WalkStep[]; found?: Caught } {
+  const walk: WalkStep[] = []
+  try {
+    run.checkInvariants('on page load')
+    randomWalk(run, variants, variants[walkSeed % variants.length], walk, steps)
+    return { walk }
+  } catch (e) {
+    if (!(e instanceof Failure)) throw e
+    return { walk, found: caught(run, e, walk) }
+  } finally {
+    run.app.close()
+  }
+}
+
+// ---- the debugger -------------------------------------------------------------
+
+/** Where the debugger has got to: the app after some steps, and the failure it stopped at, if one did. */
+export type Stop = { app: app.App; failure?: Omit<FailureReport, 'walk'>; problem?: string }
+
+/**
+ * The walk the report shows for `seed`, as the debugger steps through it: run as `--walks 1` does, then shrunk if it
+ * fails. `at(k)` is a fresh app after its first `k` steps, kept open: the caller closes it.
+ */
+export function debugWalk(src: string, file: string, html: string, seed: number, steps: number): { calls: string[]; at(k: number): Stop } {
+  const { invariants, variants } = prepare(src, file)
+  const walkSeed = seed >>> 0
+  const { walk, found } = walkOnce(fresh(html, invariants, walkSeed), variants, walkSeed, steps)
+  const plan = found ? shrink(() => fresh(html, invariants, walkSeed), found, true).walk : walk
+  return {
+    calls: plan.map(call),
+    at(k) {
+      const run = fresh(html, invariants, walkSeed, undefined, true)
+      try {
+        run.checkInvariants('on page load')
+        for (const [i, s] of plan.slice(0, k).entries())
+          // a replay of the same steps, from the same seed, does the same: unless the app has randomness that isn't seeded
+          if (run.step({ ...s }) === 'disabled') return { app: run.app, problem: `step ${i + 1} can't happen this time: its \`where\` doesn't hold` }
+        return { app: run.app }
+      } catch (e) {
+        if (!(e instanceof Failure)) {
+          run.app.close()
+          throw e
+        }
+        const { failure, steps, errors, readsHover } = caught(run, e, [])
+        return { app: run.app, failure: { message: failure.message, where: failure.where, steps, errors, readsHover } }
+      }
+    },
+  }
 }
 
 /**

@@ -1,18 +1,18 @@
-// usage: tsx src/cli.ts <app.spec> <app.html> [--walks N] [--steps N] [--seed N]
+// usage: tsx src/cli.ts <app.spec> <app.html> [--walks N] [--steps N] [--seed N] [--debug]
 
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { openRunner } from './browser.ts'
+import { openDebugger, openRunner } from './browser.ts'
 import { compile } from './lang/compile.ts'
 import type { FailureReport, Result } from './run.ts'
 
-const USAGE = 'usage: tsx src/cli.ts <app.spec> <app.html> [--walks N] [--steps N] [--seed N]'
+const USAGE = 'usage: tsx src/cli.ts <app.spec> <app.html> [--walks N] [--steps N] [--seed N] [--debug]'
 const DEFAULT = { walks: 20, steps: 20 }
 let args
 try {
   args = parseArgs({
     allowPositionals: true,
-    options: { walks: { type: 'string', default: String(DEFAULT.walks) }, steps: { type: 'string', default: String(DEFAULT.steps) }, seed: { type: 'string' } },
+    options: { walks: { type: 'string', default: String(DEFAULT.walks) }, steps: { type: 'string', default: String(DEFAULT.steps) }, seed: { type: 'string' }, debug: { type: 'boolean' } },
   })
 } catch (e) {
   console.error(`${(e as Error).message}\n${USAGE}`)
@@ -35,6 +35,13 @@ try {
 } catch (e) {
   console.error((e as Error).message)
   process.exit(2)
+}
+
+// the walk with this seed, as `rerun` runs it, in a browser to step through. It ignores `--walks`
+if (values.debug) {
+  console.log(`debugging the walk with seed ${seed}. Close the window to stop`)
+  await openDebugger(src, spec, html, seed, steps)
+  process.exit(0)
 }
 
 const runner = await openRunner()

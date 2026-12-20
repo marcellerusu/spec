@@ -12,11 +12,26 @@ export type App = {
   over: Element[]
   /** whether the app's script asked what matches `:hover`, which events from a script never set */
   readsHover: boolean
+  /** while it's true, what the user does (a click, a key) doesn't reach the app. Only for an app opened `pausable` */
+  paused: boolean
   close(): void
 }
 
-/** A fresh copy of the app. With `random`, the app's `Math.random` is it, so a seed repeats what the app chooses. */
-export function open(html: string, random?: () => number): App {
+/** What the user can do to an app, which a paused one doesn't get. */
+const INPUT = [
+  'click', 'dblclick', 'auxclick', 'contextmenu', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave',
+  'pointerdown', 'pointerup', 'pointermove', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointercancel',
+  'touchstart', 'touchend', 'touchmove', 'touchcancel', 'wheel',
+  'dragstart', 'drag', 'dragend', 'dragenter', 'dragover', 'dragleave', 'drop',
+  'keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'change', 'paste', 'cut', 'copy',
+  'focus', 'blur', 'focusin', 'focusout',
+]
+
+/**
+ * A fresh copy of the app. With `random`, the app's `Math.random` is it, so a seed repeats what the app chooses.
+ * `pausable` is for the debugger: it can set `paused`.
+ */
+export function open(html: string, random?: () => number, pausable = false): App {
   localStorage.clear()
   sessionStorage.clear()
   const frame = document.createElement('iframe')
@@ -24,9 +39,13 @@ export function open(html: string, random?: () => number): App {
   document.body.append(frame)
   const doc = frame.contentDocument!
   const win = frame.contentWindow as Window & typeof globalThis
-  const app: App = { doc, errors: [], over: [], readsHover: false, close: () => frame.remove() }
+  const app: App = { doc, errors: [], over: [], readsHover: false, paused: false, close: () => frame.remove() }
   doc.open()
   win.addEventListener('error', (e) => app.errors.push(e.message))
+  // before the app's scripts, so these come before any listener of theirs. Only the user's events: the runner's are a script's
+  if (pausable)
+    for (const type of INPUT)
+      win.addEventListener(type, (e) => app.paused && e.isTrusted && (e.stopImmediatePropagation(), e.preventDefault()), true)
   if (random) win.Math.random = random
   noticeHover(win, () => (app.readsHover = true))
   doc.write(html) // runs the app's scripts

@@ -638,6 +638,20 @@ describe('walks', () => {
     assert.notEqual(await shown(1), await shown(2))
   })
 
+  test(`the debugger steps through the walk the report shows, and only its last step fails`, async () => {
+    const html = `<!doctype html><body>${LIST}</body>`
+    const [report] = (await runner.run(ADD + CLICK_ITEM, 'a.spec', html, { walks: 1, steps: 20, seed: 7 })).results[1].failures
+    const debugged = await runner.page.evaluate(([src, html]) => {
+      const walk = (globalThis as any).runner.debugWalk(src, 'a.spec', html, 7, 20)
+      const stops = walk.calls.map((_: string, k: number) => walk.at(k + 1)).map(({ app, failure, problem }: any) => (app.close(), { failure, problem }))
+      return { calls: walk.calls, stops }
+    }, [ADD + CLICK_ITEM, html])
+    assert.deepEqual(debugged.calls, report.walk.calls)
+    const last = debugged.stops.pop()
+    assert.deepEqual(debugged.stops, debugged.stops.map(() => ({ failure: undefined, problem: undefined })))
+    assert.deepEqual([last.failure.message, last.failure.where, last.failure.steps], [report.message, report.where, report.steps])
+  })
+
   test('a walk ends when nothing can happen', async () => {
     const { results, steps } = await walk(`<p>`, `behaviour b() where some(<b />) {}`, 3, 10)
     assert.deepEqual([results[0].passed, steps], [0, 0])
