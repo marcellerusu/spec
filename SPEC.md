@@ -26,9 +26,9 @@ The spec is the source of truth. The loop:
   after an action, it checks the page as it is. An update that comes later, from a
   timer, a promise or a request, is too late, and the assertion fails.
 - **Unspecified behaviour is the spec author's responsibility.** Whatever the spec
-  doesn't constrain, the generated app is free to choose. Example: `open_mine` in
-  `examples/minesweeper.spec` only asserts that the mine opens, so what losing does to the
-  rest of the board is up to the app.
+  doesn't constrain, the generated app is free to choose. Example: `open` in
+  `examples/minesweeper.spec` only clicks cells without a mine, so what clicking a mine does
+  is up to the app.
 - **No ambiguity.** When there's a choice between short and explicit, the syntax
   is explicit. Every argument is written out, and every new name is made in a
   place you can see.
@@ -66,7 +66,7 @@ invariant cells_are_unique(x: nat, y: nat)
   assert len(cell(x, y)) == 1
 }
 
-behaviour open_empty(x: nat, y: nat)
+behaviour open(x: nat, y: nat)
   where some(cell(x, y, state: .init, mine: false))
 {
   region := all(cascade(x, y))
@@ -577,7 +577,7 @@ page, and `input` is an input.
   accepts.
 - Don't write a cascade as a behaviour calling itself: each call acts again. Describe what it
   reaches as a [pattern that calls itself](#a-pattern-that-calls-itself), keep it with
-  `region := all(...)` before the action, and check it after, as `open_empty` does above.
+  `region := all(...)` before the action, and check it after, as `open` does above.
   - Not as an invariant: one only sees the page now, and the page can't tell a cell the
     cascade missed from one it rightly left alone. In minesweeper, a flagged cell the cascade
     went around, unflagged later, looks just like a cell it should have opened.
@@ -840,7 +840,7 @@ to build a state for it: the walks get there. `examples/tickets.spec` is written
   seed: it fails, and shrinks, the same way. Run it after a fix.
 - An invariant that breaks fails the behaviour that was running too. One broken on page
   load only fails itself.
-- `never checked` lists every `?`, with the enum case: `chord_mine(input: .spacebar)`. For a behaviour,
+- `never checked` lists every `?`, with the enum case: `chord(input: .spacebar)`. For a behaviour,
   its `where` never held when a walk could pick it, and no other behaviour got to its end by
   calling it. For an invariant, nothing on any page matched its `where`. It counts as a
   failure: otherwise an app with an empty page would pass.

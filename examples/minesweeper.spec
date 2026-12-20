@@ -36,7 +36,7 @@ invariant board_matches_config(width: nat, height: nat, mines: nat)
   assert len(cell(mine: true)) == mines
 }
 
-behaviour open_empty(x: nat, y: nat)
+behaviour open(x: nat, y: nat)
   where some(cell(x, y, state: .init, mine: false))
 {
   before := all(cell())
@@ -50,13 +50,6 @@ behaviour open_empty(x: nat, y: nat)
   {
     assert some(cell(x: x1, y: y1, state))
   }
-}
-
-behaviour open_mine(x: nat, y: nat)
-  where some(cell(x, y, state: .init, mine: true))
-{
-  click cell(x, y)
-  assert some(cell(x, y, state: .open))
 }
 
 behaviour choose_level(level: Level) {
@@ -74,7 +67,7 @@ behaviour choose_level(level: Level) {
   }
 }
 
-behaviour chord_empty(x: nat, y: nat, input: Input)
+behaviour chord(x: nat, y: nat, input: Input)
   where some(cell(x, y, state: .open))
     and len(around(x, y, state: .flagged))
      == len(around(x, y, mine: true))
@@ -102,24 +95,6 @@ behaviour chord_empty(x: nat, y: nat, input: Input)
   {
     assert some(cell(x: x1, y: y1, state))
   }
-}
-
-behaviour chord_mine(x: nat, y: nat, input: Input)
-  where some(cell(x, y, state: .open))
-    and len(around(x, y, state: .flagged))
-     == len(around(x, y, mine: true))
-    and some(around(x, y, state: .flagged, mine: false))
-{
-  match input {
-    .mouse {
-      click cell(x, y)
-    }
-    .spacebar {
-      hover cell(x, y)
-      keypress .space
-    }
-  }
-  assert none(around(x, y, state: .init, mine: true))
 }
 
 behaviour toggle_flag(x: nat, y: nat, state: State, input: Input)
