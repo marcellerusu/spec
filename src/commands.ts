@@ -84,6 +84,8 @@ export const generate = (params: Generated[], random: () => number): Values =>
 export type Behaviour = {
   kind: 'behaviour'
   name: string
+  /** its parameters' names, in order */
+  params: string[]
   /** a call to it with these values, as the spec writes it: `apply_filter(kind: Filter.todo)` */
   show(c: Values): string
   /** lists the candidates on the page: its variables are the behaviour's values */
@@ -96,8 +98,11 @@ export type Behaviour = {
   enumerated: { name: string; values: number[] }[]
   /** `node` with its variables filled in */
   apply(c: Values): Pattern
-  /** the rest of its `where`, one condition at a time: checking stops at the first that fails, so the rest aren't built */
-  guard(c: Values): Iterable<Cond>
+  /**
+   * the rest of its `where`, one condition at a time: checking stops at the first that fails, so the rest aren't built.
+   * A part of `where` that reads a parameter in `unknown` is left out: it has no value yet
+   */
+  guard(c: Values, unknown?: ReadonlySet<string>): Iterable<Cond>
   /** its body */
   build(c: Values): Command[]
 }

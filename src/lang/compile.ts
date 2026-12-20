@@ -418,25 +418,27 @@ class Compiler {
     return {
       kind: 'behaviour',
       name: d.name,
+      params: d.params.map((p) => p.name),
       show: (c) => this.written(d.name, d.params, c),
       node,
       cases,
       generated,
       enumerated,
       apply: (c) => (read ? this.pattern(read, scope(c)) : node),
-      guard: (c) => this.guard(d, source, scope(c)),
+      guard: (c, unknown) => this.guard(d, source, scope(c), unknown),
       build: (c) => this.block(d.body, scope(c)),
     }
   }
 
   // built as it's checked: most candidates fail an early condition, and building one is most of the cost of checking it
-  *guard(d: BehaviourDecl, source: CondAst | undefined, s: Scope): Generator<Cond> {
+  // `unknown`: parameters with no value yet. A part of `where` that reads one is left out
+  *guard(d: BehaviourDecl, source: CondAst | undefined, s: Scope, unknown?: ReadonlySet<string>): Generator<Cond> {
     // a caller's value can be outside a range type: then the behaviour can't happen with it
     for (const { name, range } of d.params) {
       const v = s.get(name)
       if (range && typeof v === 'number') yield { kind: 'known', ok: v >= range.lo && v <= range.hi }
     }
-    for (const w of d.where) if (w !== source) yield this.cond(w, s)
+    for (const w of d.where) if (w !== source && !namesOf(w).some((name) => unknown?.has(name))) yield this.cond(w, s)
   }
 
   invariant(d: BehaviourDecl): Invariant {

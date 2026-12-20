@@ -652,6 +652,24 @@ describe('walks', () => {
     assert.deepEqual([last.failure.message, last.failure.where, last.failure.steps], [report.message, report.where, report.steps])
   })
 
+  test('the debugger lists the behaviours that can run, leaving out the parts of `where` that read a string or nat', async () => {
+    const spec = ADD + CLICK_ITEM + `
+      behaviour add_new(s: string) where none(<li>{s}</li>) and some(<button>add</button>) { type s <input /> }
+      behaviour count(n: 1..=3) where len(<li />) == n {}
+      behaviour flagged(on: bool) where on == true {}
+      behaviour never(on: bool) where on == true and on == false {}`
+    const listed = (body: string) =>
+      runner.page.evaluate(([src, html]) => {
+        const stop = (globalThis as any).runner.debugWalk(src, 'a.spec', html, 7, 0).at(0)
+        const all = stop.behaviours()
+        stop.app.close()
+        return all.filter((b: any) => b.can).map((b: any) => b.name)
+      }, [spec, `<!doctype html><body>${body}</body>`])
+    // no items: nothing to click or count. add_new's `none(...)` reads what would be typed, so it's left out
+    assert.deepEqual(await listed(LIST), ['add(s)', 'add_new(s)', 'flagged(on)'])
+    assert.deepEqual(await listed(LIST.replace('<ul></ul>', '<ul><li>x</li></ul>')), ['add(s)', 'click_item(s)', 'add_new(s)', 'count(n)', 'flagged(on)'])
+  })
+
   test('a walk ends when nothing can happen', async () => {
     const { results, steps } = await walk(`<p>`, `behaviour b() where some(<b />) {}`, 3, 10)
     assert.deepEqual([results[0].passed, steps], [0, 0])

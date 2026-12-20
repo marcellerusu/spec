@@ -84,13 +84,40 @@ class Run {
     this.passed(nameOf(b, values))
   }
 
-  /** Whether `b`'s `where` holds for `values`. If it starts by calling another behaviour, that one's has to as well. */
-  allows(b: Behaviour, values: Values): boolean {
-    for (const cond of b.guard(values)) if (!this.holds(cond)) return false
+  /**
+   * Whether `b`'s `where` holds for `values`. If it starts by calling another behaviour, that one's has to as well.
+   * With `unknown`, parameters that have no value yet: the parts of `where` that read one are left out, and so is the
+   * call, because the body can't be built without them.
+   */
+  allows(b: Behaviour, values: Values, unknown?: ReadonlySet<string>): boolean {
+    for (const cond of b.guard(values, unknown)) if (!this.holds(cond)) return false
+    if (unknown?.size) return true
     const [first] = b.build(values)
     return first?.kind !== 'call' || this.canCall(first.behaviour, first.c)
   }
-  canCall = (b: Behaviour, values: Values) => elements(this.app.doc, b.apply(values)).length > 0 && this.allows(b, values)
+  canCall = (b: Behaviour, values: Values, unknown?: ReadonlySet<string>) =>
+    elements(this.app.doc, b.apply(values)).length > 0 && this.allows(b, values, unknown)
+
+  /**
+   * Whether `b` can happen now, for the debugger's list: some choice of the values that are chosen from a list (the
+   * page's, enum cases, a range's numbers, true or false) passes its `where`. A `string` or `nat` input is typed in
+   * the debugger, so it has no value yet, and the parts of `where` that read one are left out. A `where` that fails
+   * the run (a computed nat was negative) doesn't pass.
+   */
+  canRun(b: Behaviour): boolean {
+    const typed = new Set(b.generated.filter((g) => g.type !== 'bool').map((g) => g.name))
+    const lists = [...b.enumerated, ...b.generated.filter((g) => g.type === 'bool').map((g) => ({ name: g.name, values: [true, false] }))]
+    const choices = lists.reduce<Values[]>((all, { name, values }) => all.flatMap((c) => values.map((v) => ({ ...c, [name]: v }))), [{}])
+    for (const found of findAll(this.app.doc, b.node))
+      for (const inputs of b.cases)
+        for (const choice of choices)
+          try {
+            if (this.canCall(b, { ...found, ...inputs, ...choice }, typed)) return true
+          } catch (e) {
+            if (!(e instanceof Failure)) throw e
+          }
+    return false
+  }
 
   all(cmds: Command[]) {
     for (const cmd of cmds) this.command(cmd)
@@ -342,8 +369,11 @@ function walkOnce(run: Run, variants: Variant[], walkSeed: number, steps: number
 
 // ---- the debugger -------------------------------------------------------------
 
-/** Where the debugger has got to: the app after some steps, and the failure it stopped at, if one did. */
-export type Stop = { app: app.App; failure?: Omit<FailureReport, 'walk'>; problem?: string }
+/**
+ * Where the debugger has got to: the app after some steps, and the failure it stopped at, if one did. `behaviours`
+ * lists every behaviour, written with its parameters (`toggle_item(desc, checked)`), and whether it can run now.
+ */
+export type Stop = { app: app.App; failure?: Omit<FailureReport, 'walk'>; problem?: string; behaviours(): { name: string; can: boolean }[] }
 
 /**
  * The walk the report shows for `seed`, as the debugger steps through it: run as `--walks 1` does, then shrunk if it
@@ -354,23 +384,25 @@ export function debugWalk(src: string, file: string, html: string, seed: number,
   const walkSeed = seed >>> 0
   const { walk, found } = walkOnce(fresh(html, invariants, walkSeed), variants, walkSeed, steps)
   const plan = found ? shrink(() => fresh(html, invariants, walkSeed), found, true).walk : walk
+  const declared = [...new Set(variants.map((v) => v.b))] // in the order the spec declares them
   return {
     calls: plan.map(call),
     at(k) {
       const run = fresh(html, invariants, walkSeed, undefined, true)
+      const behaviours = () => declared.map((b) => ({ name: `${b.name}(${b.params.join(', ')})`, can: run.canRun(b) }))
       try {
         run.checkInvariants('on page load')
         for (const [i, s] of plan.slice(0, k).entries())
           // a replay of the same steps, from the same seed, does the same: unless the app has randomness that isn't seeded
-          if (run.step({ ...s }) === 'disabled') return { app: run.app, problem: `step ${i + 1} can't happen this time: its \`where\` doesn't hold` }
-        return { app: run.app }
+          if (run.step({ ...s }) === 'disabled') return { app: run.app, behaviours, problem: `step ${i + 1} can't happen this time: its \`where\` doesn't hold` }
+        return { app: run.app, behaviours }
       } catch (e) {
         if (!(e instanceof Failure)) {
           run.app.close()
           throw e
         }
         const { failure, steps, errors, readsHover } = caught(run, e, [])
-        return { app: run.app, failure: { message: failure.message, where: failure.where, steps, errors, readsHover } }
+        return { app: run.app, behaviours, failure: { message: failure.message, where: failure.where, steps, errors, readsHover } }
       }
     },
   }

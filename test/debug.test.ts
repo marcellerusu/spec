@@ -21,7 +21,8 @@ const SPEC = `behaviour add(s: string) {
   type s <input />
   click <button>add</button>
   assert some(<li>{s}</li>)
-}`
+}
+behaviour never() where some(<p />) {}`
 
 let browser: Browser
 let page: Page
@@ -66,4 +67,41 @@ test('choosing another step pauses the app there', async () => {
   await page.getByText('0  page load').click()
   await page.getByText('paused at step 0 · click to interact').waitFor()
   assert.equal(await app().locator('li').count(), 0)
+})
+
+const step = (k: number) => page.locator('li.step').filter({ hasText: new RegExp(`^${k}\\s`) })
+
+test('exploring from a step opens a tab, and lists the behaviours that can run after it', async () => {
+  await step(1).hover()
+  await step(1).getByRole('button', { name: 'explore' }).click()
+  await page.getByText('paused at step 1 · click to interact').waitFor()
+  await page.getByText('can run after step 1').waitFor()
+  assert.equal(await page.getByText('add(s)', { exact: true }).isVisible(), true)
+  // the seed's steps after it aren't part of the exploration
+  assert.equal(await step(2).count(), 0)
+  // what can't run is folded
+  assert.equal(await page.getByText('never()', { exact: true }).count(), 0)
+  await page.getByRole('button', { name: "▸ can't run (1)" }).click()
+  assert.equal(await page.getByText('never()', { exact: true }).isVisible(), true)
+  // the tab says where it starts
+  await page.locator('.tab').filter({ hasText: 'exploration' }).hover()
+  // (a walk that passes isn't shrunk, so its strings keep their random values)
+  assert.equal(await page.getByText(/^from step 1: add\(s: ".+"\)$/).isVisible(), true)
+})
+
+test('exploring from another step asks before closing the exploration', async () => {
+  await step(0).hover()
+  await step(0).getByRole('button', { name: 'explore' }).click()
+  await page.getByText('Close the exploration from step 1 and explore from step 0?').waitFor()
+  await page.getByRole('button', { name: 'cancel' }).click()
+  assert.equal(await page.getByText('Close the exploration').count(), 0)
+  assert.equal(await page.getByText('can run after step 1').isVisible(), true)
+})
+
+test(`closing the exploration goes back to the seed's steps`, async () => {
+  await page.locator('.tab').filter({ hasText: 'exploration' }).hover()
+  await page.getByRole('button', { name: 'close the exploration' }).click()
+  assert.equal(await page.locator('.tab').count(), 0)
+  assert.equal(await step(2).count(), 1)
+  assert.equal(await page.getByText('can run after').count(), 0)
 })
