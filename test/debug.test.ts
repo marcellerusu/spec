@@ -22,7 +22,10 @@ const SPEC = `behaviour add(s: string) {
   click <button>add</button>
   assert some(<li>{s}</li>)
 }
-behaviour never() where some(<p />) {}`
+behaviour never() where some(<p />) {}
+pattern item(s: string) is <li>{s}</li>
+pattern adder is <button>add</button>
+pattern para is <p />`
 
 let browser: Browser
 let page: Page
@@ -70,12 +73,14 @@ test('choosing another step pauses the app there', async () => {
 })
 
 const step = (k: number) => page.locator('li.step').filter({ hasText: new RegExp(`^${k}\\s`) })
+/** a tab under the exploration's steps */
+const tab = (name: string) => page.getByRole('tab', { name, exact: true })
 
 test('exploring from a step opens a tab, and lists the behaviours that can run after it', async () => {
   await step(1).hover()
   await step(1).getByRole('button', { name: 'explore' }).click()
   await page.getByText('paused at step 1 · click to interact').waitFor()
-  await page.getByText('can run after step 1').waitFor()
+  assert.equal(await tab('behaviours').getAttribute('aria-selected'), 'true')
   assert.equal(await page.getByText('add(s)', { exact: true }).isVisible(), true)
   // the seed's steps after it aren't part of the exploration
   assert.equal(await step(2).count(), 0)
@@ -89,6 +94,24 @@ test('exploring from a step opens a tab, and lists the behaviours that can run a
   assert.equal(await page.getByText(/^from step 1: add\(s: ".+"\)$/).isVisible(), true)
 })
 
+test(`the patterns tab lists the spec's patterns, folds those that match nothing, and stays chosen when the step changes`, async () => {
+  await tab('patterns').click()
+  assert.equal(await page.getByText('item(s)', { exact: true }).isVisible(), true)
+  assert.equal(await page.getByText('adder()', { exact: true }).isVisible(), true)
+  assert.equal(await page.getByText('add(s)', { exact: true }).count(), 0)
+  // there's no <p>
+  assert.equal(await page.getByText('para()', { exact: true }).count(), 0)
+  await page.getByRole('button', { name: '▸ matches nothing (1)' }).click()
+  assert.equal(await page.getByText('para()', { exact: true }).isVisible(), true)
+  await step(0).click()
+  await page.getByText('paused at step 0 · click to interact').waitFor()
+  assert.equal(await tab('patterns').getAttribute('aria-selected'), 'true')
+  assert.equal(await page.getByText('item(s)', { exact: true }).isVisible(), true)
+  await step(1).click()
+  await tab('behaviours').click()
+  assert.equal(await page.getByText('add(s)', { exact: true }).isVisible(), true)
+})
+
 test('exploring from another step asks before closing the exploration', async () => {
   // (only from the seed's steps)
   assert.equal(await page.getByRole('button', { name: 'explore' }).count(), 0)
@@ -99,7 +122,7 @@ test('exploring from another step asks before closing the exploration', async ()
   await page.getByRole('button', { name: 'cancel' }).click()
   assert.equal(await page.getByText('Close the exploration').count(), 0)
   await page.locator('.tab').filter({ hasText: 'exploration' }).click()
-  await page.getByText('can run after step 1').waitFor()
+  await tab('behaviours').waitFor()
 })
 
 test(`closing the exploration goes back to the seed's steps`, async () => {
@@ -107,7 +130,7 @@ test(`closing the exploration goes back to the seed's steps`, async () => {
   await page.getByRole('button', { name: 'close the exploration' }).click()
   assert.equal(await page.locator('.tab').count(), 0)
   assert.equal(await step(2).count(), 1)
-  assert.equal(await page.getByText('can run after').count(), 0)
+  assert.equal(await page.getByRole('tab').count(), 0)
 })
 
 test(`dragging the panel's edge resizes it, and the app is drawn smaller to fit, at its own size`, async () => {

@@ -44,10 +44,35 @@ skill, which tells an agent not to run it itself: it waits for the window to be 
     its steps can still be chosen. Explore buttons are only on the seed's tab: an exploration doesn't branch off
     another.
   - Switching tabs replays the other one at the step shown, if it has it, and otherwise at its last step.
-  - Under the steps, anchored at the bottom: **"can run after step k"**, the behaviours that can run after the step
-    shown, one row each, written with their parameters (`toggle_item(desc, checked)`), in the order the spec declares
-    them. A page holds as many rows as fit in half the panel, with pages to move between. Those that can't run are
-    folded under **"can't run (n)"**.
+  - Under the steps, anchored at the bottom, two tabs: **behaviours** | **patterns**. The tab chosen stays when the
+    step changes, or the exploration's tab is left and come back to. Changing tab closes the form and goes to the
+    list's first page.
+  - **behaviours**: the behaviours that can run after the step shown, one row each, written with their parameters
+    (`toggle_item(desc, checked)`), in the order the spec declares them. A page holds as many rows as fit in half the
+    panel, with pages to move between. Those that can't run are folded under **"can't run (n)"**.
+  - **patterns**: the spec's patterns, written the same way (`around(x, y, state, mine)`; one with no parameters is
+    `adder()`), in the order the spec declares them, with pages as the behaviours have. Those that match nothing are
+    folded under **"matches nothing (n)"**. Choosing one opens its form (see below).
+  - **Read off the page, or an input.** A pattern's parameter is read off the page, as a behaviour's page values are,
+    unless it can't be. To tell, the pattern is compiled with only that parameter left to read, and the others given
+    stand-in values: it's read off the page if that's a pattern (not a query) that reads it in every alternative. So a
+    parameter isn't read off the page if it goes through arithmetic (`around`'s `data-x={(x - 1)..=(x + 1)}`), if it's
+    under a pattern that calls itself (`cascade`), or if only some alternatives of `p | q` read it (sudoku's `peer`).
+    One that isn't is an input: an enum's cases, `true` or `false`, or a typed `string` or `nat`.
+  - **Matches nothing** means: no choice of the inputs from a list (an enum's cases, `true` or `false`) gives an
+    element. A pattern with a typed input isn't in it, since what it matches depends on what's typed.
+  - **A pattern's form** is a behaviour's form (below), with values read off the page where a behaviour has values
+    from the page, except:
+    - A dropdown offers the values that give an element, given the others chosen and what's typed.
+    - A typed `string` or `nat` is **required**: empty, it says "required", and means "not typed yet", not "make one
+      up". Until each is typed (and a `nat` is a whole number), nothing matches and every dropdown is disabled.
+    - The footer has the call as it would be written (`near(n: 0, y: _)`), then how many elements match ("3
+      elements"), or why none do: "type n to see what it matches", a `nat` that isn't one, a value in red, or
+      "matches nothing". There's no **run**.
+    - **Its matches are outlined over the app the whole time the form is open**, and change as values are chosen or
+      typed: with nothing chosen, every element the pattern matches. Hovering a value or an element in a dropdown
+      outlines only its elements, until the mouse leaves. Closing the form takes them away. The outlines follow the
+      app when it's scrolled or the panel is resized. Detached, they go with the overlay they're drawn on.
   - **Can run** means: some choice of the values that come from a list (the page's, an enum's cases, a range's
     numbers, `true` or `false`) passes the behaviour's `where`. A part of `where` that reads a `string` or `nat` input
     is left out, because that value will be typed, and nothing is typed yet. As in a walk, a body that starts by
@@ -88,6 +113,7 @@ skill, which tells an agent not to run it itself: it waits for the window to be 
 | `src/run.ts` | `debugWalk(src, file, html, seed, steps)`: the walk's steps as `calls`, and `at(k)`, a fresh app after k steps, left open. `runSpec` and it share `prepare`, `fresh` and `walkOnce`. |
 | `src/app.ts` | `open(html, random, pausable)`: if `pausable`, capture listeners for user input go on the iframe's `window` before the app's scripts run, so they come before any listener of the app's. While `app.paused` is true they stop **trusted** events. The runner's own events come from a script, so they're never blocked. Normal runs don't add them. |
 | `src/debug.ts` | The panel, the overlay, pausing and detaching. Plain DOM. |
+| `src/lang/compile.ts` | `declaredPattern(d)`: a pattern as the patterns tab lists it, with which of its parameters are read off the page, and `apply(values)` to find it with the values given, those read off the page that aren't given as variables. |
 | `src/browser.ts` | `openDebugger`: a visible browser, 1720×840. It waits for the window to close. `load` is exported for tests. |
 | `src/cli.ts` | The `--debug` flag. |
 | `src/lang/compile.ts` | A behaviour's `guard(values, unknown)` leaves out the parts of `where` that read a parameter in `unknown`. It has `params`, its parameters' names, and `describe(param, v)`, a value as the spec writes it. |
@@ -145,6 +171,38 @@ Decided, and not built yet unless it's under Implemented:
 - **The panel can be resized**, with a handle on its edge. The app keeps its size (1280×720, as in a run) and is
   scaled down to fit, so it lays itself out exactly as the runner tested it.
 
+### The patterns tab
+
+Decided, and built (see Implemented), but for what's in Open questions. It's for understanding how the spec's
+patterns match: nothing is run or added to the exploration.
+
+- **Tabs.** In an exploration, the area under the steps has two tabs: **behaviours** | **patterns**. Behaviours is the
+  list as it is. The "can run after step k" label goes: the tabs take its place. Only in an exploration, for now. The
+  tab chosen stays when the step changes; a form open in it closes, as a behaviour's does now. Invariants may get a
+  tab later.
+- **The list**: every pattern, in the order the spec declares them, with pages as the behaviours have.
+  - **Matches nothing (n)**, folded, as **can't run (n)** is: the patterns that no choice of the values from a list
+    (the page's, an enum's cases, `true` or `false`) gives an element for.
+  - A pattern that needs typed values stays in the list, as a behaviour does whose `where` reads a typed value:
+    whether it matches depends on what's typed.
+- **Read off the page, or typed.** A parameter is read off the page, as a behaviour's page values are, unless it can't
+  be: it goes through arithmetic (`around`'s `data-x={(x - 1)..=(x + 1)}`), it's under a pattern that calls itself
+  (`cascade`), or only some alternatives of `p | q` read it. One that can't is an input, as a behaviour's are: an enum
+  or a `bool` has a dropdown of its values, a `string` or a `nat` is typed.
+- **The form** is the behaviour's form, and works the same: dropdowns with the elements folded under each value,
+  choosing a value narrows the others, choosing an element fills in its values, hovering one outlines its elements.
+  Except:
+  - A typed `string` or `nat` is **required**: empty means "not typed yet", not "the runner makes one up". Until each
+    is typed, nothing matches, and every dropdown is disabled (see Open questions).
+  - **Its matches are outlined over the app the whole time the form is open**, and change as values are chosen or
+    typed. With nothing chosen, that's every element the pattern matches. Hovering a value or an element outlines
+    only its elements, until the mouse leaves.
+  - The footer has the call as it would be written (`around(x: 3, y: 4, state: _, mine: _)`), then how many elements
+    match, or why none can yet ("type x and y"). No **run** button. The count is what tells "matches nothing" from
+    "matches only elements that can't be seen" (`display: none`, scrolled away).
+  - Detached, the outlines go, as the hover outlines do: they're on the overlay, and they describe the step shown.
+- **Which elements.** The outer element of each match, not the elements its children matched.
+
 ## Open questions
 
 - **Random steps after a chosen one.** Do they keep using the walk's seed, and from where? Can a session that mixes
@@ -158,6 +216,10 @@ Decided, and not built yet unless it's under Implemented:
     the state after the step.
   - What does `none(...)` show, or a `some(...)` that matches nothing? Near misses?
   - `for d in all(p) where ...`, `len(...) == n`, patterns inside `within`.
+- **Which of a pattern's dropdowns wait for its typed values.** For now every one is disabled until each `string` and
+  `nat` is typed: with one missing nothing matches, so a dropdown would only offer `_`. An enum's or a `bool`'s
+  could stay open instead, as only those read off the page were meant to wait. No example has a pattern with both
+  yet. Settled on what's built for now; may be revised.
 - **Invariants per step.** Show which held after each step, not only the failure?
 - **Randomness the seed doesn't control** (`Date.now`, `crypto.getRandomValues`, timers) can make a replay
   differ. Today it shows up as a `problem` only if a step can't happen.
@@ -168,12 +230,17 @@ Decided, and not built yet unless it's under Implemented:
 
 Roughly in order, one small step at a time:
 
-1. The form scrolls as it grows, because the list and the form share half the panel. Look at it again now that
+1. The patterns tab (see Decided), in slices:
+   1. ~~The tabs, and the patterns tab listing every pattern.~~ Done.
+   2. ~~Which parameters are read off the page and which are typed, and the **matches nothing (n)** fold.~~ Done.
+   3. ~~The form: values, required typed values, the footer with the count.~~ Done.
+   4. ~~Outlining the matches while the form is open.~~ Done.
+2. The form scrolls as it grows, because the list and the form share half the panel. Look at it again now that
    elements are folded: options were a dropdown that floats over the steps, the list folding into the chosen
    behaviour, or the area growing.
-2. Show the spec's source in the panel, with the current behaviour highlighted. Needs positions kept from the parser
+3. Show the spec's source in the panel, with the current behaviour highlighted. Needs positions kept from the parser
    to the compiled conditions.
-3. Hover a condition to highlight the elements it matches.
+4. Hover a condition to highlight the elements it matches.
 
 Stepping forward at random from the last step, as the CLI's walk would, was dropped: the debugger shows the shrunk
 walk, so its random numbers no longer line up with the walk's, and after a failure there's nothing to step from.

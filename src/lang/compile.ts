@@ -6,7 +6,7 @@
 // labels, types and expressions are reported before anything runs.
 
 import { display, isVar, readsOf, varsOf, type Any, type Kind, type Pattern, type PNode, type Range, type Text, type Value, type Var } from '../pattern.ts'
-import { isKey, isQuery, KEYS, Snapshot, type Behaviour, type Query, type Generated, type Invariant, type Command, type Cond, type Matches, type Where } from '../commands.ts'
+import { isKey, isQuery, KEYS, Snapshot, type Behaviour, type DeclaredPattern, type Query, type Values, type Generated, type Invariant, type Command, type Cond, type Matches, type Where } from '../commands.ts'
 import { SpecSyntaxError } from './lexer.ts'
 import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Matches as MatchesAst, type Param, type Source, type Stmt } from './parser.ts'
 
@@ -66,8 +66,11 @@ type EnumDecl = Decl & { k: 'enum' }
 type PatternDecl = Decl & { k: 'pattern' }
 type BehaviourDecl = Decl & { k: 'behaviour' | 'invariant' }
 
-/** What a spec declares, by name: the runner runs the behaviours and checks the invariants as it goes. */
-// `any`, not `Behaviour | Invariant`: which one a name is depends on the spec's text
+/**
+ * What a spec declares, by name: the runner runs the behaviours and checks the invariants as it goes. The patterns are
+ * there for the debugger to list.
+ */
+// `any`, not `Behaviour | Invariant | DeclaredPattern`: which one a name is depends on the spec's text
 export type Module = Record<string, any>
 
 /** Compiles a spec's text into a module, as the runner expects. */
@@ -142,7 +145,8 @@ class Compiler {
       decl.build(standIns)
     }
     this.dry = false
-    return Object.fromEntries([...this.behaviours, ...this.invariants])
+    const patterns = [...this.patterns.values()].map((d): [string, DeclaredPattern] => [d.name, this.declaredPattern(d)])
+    return Object.fromEntries([...this.behaviours, ...this.invariants, ...patterns])
   }
 
   // ---- recursion ------------------------------------------------------------
@@ -506,6 +510,41 @@ class Compiler {
     if (v instanceof EnumVal) return v.name
     if (isVar(v) || isAny(v) || isRange(v)) return v
     throw new SpecError(`an attribute value can't be ${this.describe(v)}`, line)
+  }
+
+  // ---- patterns, for the debugger -------------------------------------------
+
+  // `d` as the debugger's patterns tab lists it: which parameters are read off the page, and which are inputs
+  declaredPattern(d: PatternDecl): DeclaredPattern {
+    // `d` called with each parameter by its own name: what it is depends only on their values
+    const call: Expr = { k: 'call', name: d.name, args: d.params.map((p) => ({ label: p.name, value: { k: 'name', name: p.name, line: d.line }, line: d.line })), line: d.line }
+    // those in `read` with no value in `values` as variables, the others with their `values`
+    const scope = (read: Param[], values: Record<string, unknown>): Scope =>
+      new Map(d.params.map((p) => [p.name, read.includes(p) && !(p.name in values) ? { $var: p.name, ...this.kind(p) } : this.fromPage(p, values[p.name])]))
+    // `p` is read off the page if, with only `p` left to read, `d` is a pattern (not a query) that reads it in every
+    // alternative. The others' stand-ins don't change that: arithmetic on them gives a number, whatever it is
+    const standIns = this.standIns(d.params)
+    const readable = (p: Param) => {
+      try {
+        const { [p.name]: _, ...others } = standIns
+        const n = this.found(call, scope([p], others))
+        return !isQuery(n) && readsOf(n).includes(p.name)
+      } catch (e) {
+        if (e instanceof SpecError) return false // e.g. a value read from the page can't go through arithmetic
+        throw e
+      }
+    }
+    const read = d.params.filter(readable)
+    return {
+      kind: 'pattern',
+      name: d.name,
+      params: d.params.map((p) => {
+        const { kind, cases } = this.kind(p)
+        return { name: p.name, kind: read.includes(p) ? 'page' : kind, ...(cases && { cases }) }
+      }),
+      describe: (name, v) => this.describe(this.fromPage(d.params.find((p) => p.name === name)!, v)),
+      apply: (values: Values) => this.found(call, scope(read, values)),
+    }
   }
 
   // ---- behaviours -----------------------------------------------------------

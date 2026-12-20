@@ -426,3 +426,24 @@ describe('inputs and match', () => {
     fails(b(`match input { .mouse {} .key { click cell(x: z, y) } }`), /unknown name `z`/)
   })
 })
+
+describe('patterns, for the debugger', () => {
+  test('a parameter is read off the page, unless it goes through arithmetic, a pattern that calls itself, or only some of a | b', () => {
+    const m = compile(HEADER + `
+      pattern cascade(x: nat, y: nat) is
+        cell(x, y)
+          | cascade(x: x1, y: y1)
+              for cell(x: x1, y: y1) in all(around(x, y, state: .init))
+              where none(around(x, y, mine: true))
+      pattern either(x: nat, state: State, on: bool) is cell(x, state) | cell(state, mine: on)
+      pattern unused(n: nat) is <b />
+      pattern plain is <b />`)
+    const kinds = (name: string) => m[name].params.map((p: { name: string; kind: string }) => `${p.name}: ${p.kind}`)
+    assert.deepEqual(kinds('cell'), ['x: page', 'y: page', 'state: page', 'mine: page'])
+    assert.deepEqual(kinds('around'), ['x: nat', 'y: nat', 'state: page', 'mine: page'])
+    assert.deepEqual(kinds('cascade'), ['x: nat', 'y: nat'])
+    assert.deepEqual(kinds('either'), ['x: nat', 'state: page', 'on: bool'])
+    assert.deepEqual(kinds('unused'), ['n: nat'])
+    assert.deepEqual(kinds('plain'), [])
+  })
+})

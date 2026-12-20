@@ -6,11 +6,12 @@
 // detaches it, to use it freely; then the panel no longer says what the app is, until a step is chosen again.
 //
 // Exploring: hovering a step shows an "explore" button, which opens an exploration from that step, in a tab of its
-// own. It lists the behaviours that can run after the step shown. There is one exploration at a time. Choosing one
-// opens a form for its values, under the list, and running it adds the step to the exploration.
+// own. Under its steps are two tabs. **behaviours** lists the behaviours that can run after the step shown. There is
+// one exploration at a time. Choosing one opens a form for its values, under the list, and running it adds the step to
+// the exploration. **patterns** lists the spec's patterns.
 
 import type { Values } from './commands.ts'
-import { debugWalk, type DebugStep, type Listed, type Stop } from './run.ts'
+import { debugWalk, type DebugStep, type Listed, type ListedPattern, type Stop } from './run.ts'
 
 export function debug(src: string, file: string, html: string, seed: number, steps: number) {
   const walk = debugWalk(src, file, html, seed, steps)
@@ -54,6 +55,7 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     handle.onpointermove = (e) => {
       width = Math.round(Math.min(Math.max(innerWidth - e.clientX, 320), innerWidth - 320))
       place()
+      light(lighting) // the app is drawn at another size
     }
     handle.onpointerup = () => {
       handle.onpointermove = null
@@ -77,6 +79,8 @@ export function debug(src: string, file: string, html: string, seed: number, ste
   let exploration: { from: number; steps: DebugStep[] } | undefined
   /** whether the panel shows the exploration, not the seed's walk */
   let exploring = false
+  /** the tab shown under the exploration's steps: it stays when the step changes */
+  let docked: 'behaviours' | 'patterns' = 'behaviours'
   /** a question the user answers before something that throws work away */
   let asking: { text: string; yes: string; then: () => void } | undefined
   /** the behaviours that can run after the shown step, and those that can't: worked out once for each step */
@@ -93,6 +97,13 @@ export function debug(src: string, file: string, html: string, seed: number, ste
   let page = 0
   let pageSize = 1
   let cannotOpen = false
+  let nothingOpen = false
+  /** the patterns, and whether each matches something, after the shown step: worked out once for each step */
+  let patternsListed: ListedPattern[] | undefined
+  /** what an open pattern form matches: outlined over the app while nothing else is hovered */
+  let matched: Element[] = []
+  /** what's outlined over the app */
+  let lighting: Element[] = []
 
   /** the steps the panel shows: the seed's walk, or the exploration's */
   const plan = () => (exploring ? [...walk.steps.slice(0, exploration!.from), ...exploration!.steps] : walk.steps)
@@ -104,6 +115,7 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     shown = walk.at(k, plan())
     at = k
     listed = undefined
+    patternsListed = undefined
     form = undefined
     page = 0
     pause()
@@ -140,7 +152,10 @@ export function debug(src: string, file: string, html: string, seed: number, ste
   }
   overlay.onclick = detach
   // the app can still be scrolled while it's paused
-  overlay.onwheel = (e) => shown!.app.doc.defaultView!.scrollBy(e.deltaX, e.deltaY)
+  overlay.onwheel = (e) => {
+    shown!.app.doc.defaultView!.scrollBy(e.deltaX, e.deltaY)
+    light(lighting) // it moved
+  }
 
   /** Asks before `then`, which throws work away. */
   function ask(text: string, yes: string, then: () => void) {
@@ -187,8 +202,9 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     else put()
   }
 
-  /** Outlines `els` over the app. */
+  /** Outlines `els` over the app, where they are now. */
   function light(els: Element[]) {
+    lighting = els
     lit.replaceChildren()
     const frame = shown!.app.doc.defaultView!.frameElement as HTMLElement
     // the app's own coordinates, before it's scaled
@@ -208,8 +224,10 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     const key = focused?.dataset.key
     const range = focused instanceof HTMLInputElement ? [focused.selectionStart, focused.selectionEnd] : undefined
     const scrolled = [...panel.querySelectorAll<HTMLElement>('[data-scroll]')].map((e) => [e.dataset.scroll!, e.scrollTop] as const)
-    lit.replaceChildren()
+    // an open pattern form says what it matches as it's drawn
+    matched = []
     redraw()
+    light(matched)
     for (const [name, top] of scrolled) {
       const again = panel.querySelector<HTMLElement>(`[data-scroll="${CSS.escape(name)}"]`)
       if (again) again.scrollTop = top
@@ -286,7 +304,7 @@ export function debug(src: string, file: string, html: string, seed: number, ste
       const dock = el('div', '', `flex: 0 0 auto; max-height: 50%; overflow: auto; box-sizing: border-box; padding: 10px 12px; border-top: 2px solid #bbb; background: #fbfbf9${detached ? '; opacity: 0.4' : ''}`)
       dock.dataset.scroll = 'dock'
       panel.append(dock)
-      behaviours(dock)
+      dockTabs(dock)
       // as many rows as fit in half the panel: draw a page, then see how many fit
       const rows = dock.querySelector<HTMLElement>('.rows')
       const row = rows?.firstElementChild
@@ -296,7 +314,7 @@ export function debug(src: string, file: string, html: string, seed: number, ste
         if (fits !== pageSize) {
           pageSize = fits
           dock.replaceChildren()
-          behaviours(dock)
+          dockTabs(dock)
         }
       }
     }
@@ -350,10 +368,49 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     return listed
   }
 
+  /** The tabs under the exploration's steps, then the one chosen. Changing tab closes the form, and starts at its first page. */
+  function dockTabs(dock: HTMLElement) {
+    const bar = el('div', '', 'display: flex; gap: 4px; margin-bottom: 6px; border-bottom: 1px solid #ccc')
+    bar.setAttribute('role', 'tablist')
+    for (const name of ['behaviours', 'patterns'] as const) {
+      const on = docked === name
+      const t = button(name, () => {
+        if (on) return
+        docked = name
+        form = undefined
+        page = 0
+        draw()
+      }, `font: inherit; padding: 3px 10px; border: 1px solid #ccc; border-bottom: 0; border-radius: 4px 4px 0 0; cursor: pointer; margin-bottom: -1px; background: ${on ? '#fff; font-weight: bold' : '#eee; color: #444'}`)
+      t.setAttribute('role', 'tab')
+      t.setAttribute('aria-selected', String(on))
+      bar.append(t)
+    }
+    dock.append(bar)
+    if (docked === 'behaviours') behaviours(dock)
+    else patterns(dock)
+  }
+
+  /** Under a list of `count` rows, the buttons for its pages, if it has more than one. Changing page closes the form. */
+  function pager(dock: HTMLElement, count: number) {
+    const pages = Math.max(1, Math.ceil(count / pageSize))
+    if (pages <= 1) return
+    const bar = el('div', '', 'display: flex; gap: 4px; align-items: center; margin-top: 4px')
+    const to = (text: string, p: number, current = false) => {
+      const b = button(text, () => ((page = p), (form = undefined), draw()), current ? 'font-weight: bold' : '')
+      b.disabled = p < 0 || p >= pages || current
+      if (current) b.setAttribute('aria-current', 'page')
+      return b
+    }
+    bar.append(to('‹', page - 1))
+    for (let p = 0; p < pages; p++) bar.append(to(String(p + 1), p, p === page))
+    bar.append(to('›', page + 1))
+    bar.append(el('span', `${page * pageSize + 1}–${Math.min(count, (page + 1) * pageSize)} of ${count}`, 'color: #666; margin-left: 4px'))
+    dock.append(bar)
+  }
+
   /** The behaviours that can run after the shown step, a page at a time, and those that can't, folded. Then the form of the one chosen. */
   function behaviours(dock: HTMLElement) {
     const { can, cannot } = listing()
-    dock.append(el('div', `can run after step ${at}`, 'font-weight: bold; margin-bottom: 4px'))
     const pages = Math.max(1, Math.ceil(can.length / pageSize))
     const chosen = can.findIndex((b) => b.name === form?.name)
     // the chosen behaviour's row stays in sight
@@ -370,21 +427,7 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     }
     if (!can.length) rows.append(el('div', 'nothing can run', 'padding: 2px 4px; color: #666'))
     dock.append(rows)
-
-    if (pages > 1) {
-      const pager = el('div', '', 'display: flex; gap: 4px; align-items: center; margin-top: 4px')
-      const to = (text: string, p: number, current = false) => {
-        const b = button(text, () => ((page = p), (form = undefined), draw()), current ? 'font-weight: bold' : '')
-        b.disabled = p < 0 || p >= pages || current
-        if (current) b.setAttribute('aria-current', 'page')
-        return b
-      }
-      pager.append(to('‹', page - 1))
-      for (let p = 0; p < pages; p++) pager.append(to(String(p + 1), p, p === page))
-      pager.append(to('›', page + 1))
-      pager.append(el('span', `${page * pageSize + 1}–${Math.min(can.length, (page + 1) * pageSize)} of ${can.length}`, 'color: #666; margin-left: 4px'))
-      dock.append(pager)
-    }
+    pager(dock, can.length)
 
     if (cannot.length) {
       const fold = button(`${cannotOpen ? '▾' : '▸'} can't run (${cannot.length})`, () => ((cannotOpen = !cannotOpen), draw()), 'border: 0; background: transparent; cursor: pointer; padding: 4px 0; font: inherit; color: #666')
@@ -397,13 +440,49 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     if (b) dock.append(values(b))
   }
 
+  /** The spec's patterns, in the order it declares them, a page at a time. Those that match nothing are folded. */
+  function patterns(dock: HTMLElement) {
+    patternsListed ??= shown!.patterns()
+    const some = patternsListed.filter((p) => p.matches)
+    const nothing = patternsListed.filter((p) => !p.matches)
+    const chosen = some.findIndex((p) => p.name === form?.name)
+    // the chosen pattern's row stays in sight
+    if (chosen >= 0) page = Math.floor(chosen / pageSize)
+    page = Math.min(page, Math.max(1, Math.ceil(some.length / pageSize)) - 1)
+    const rows = el('div')
+    rows.className = 'rows'
+    for (const p of some.slice(page * pageSize, (page + 1) * pageSize)) {
+      const on = p.name === form?.name
+      const row = button(p.name, () => ((form = on ? undefined : { name: p.name, chosen: {}, typed: {} }), draw()), 'display: block; width: 100%; text-align: left; font: inherit; border: 0; padding: 2px 4px; cursor: pointer')
+      row.className = 'opt'
+      row.setAttribute('aria-pressed', String(on))
+      rows.append(row)
+    }
+    if (!some.length) rows.append(el('div', patternsListed.length ? 'nothing matches' : 'the spec has no patterns', 'padding: 2px 4px; color: #666'))
+    dock.append(rows)
+    pager(dock, some.length)
+    if (nothing.length) {
+      const fold = button(`${nothingOpen ? '▾' : '▸'} matches nothing (${nothing.length})`, () => ((nothingOpen = !nothingOpen), draw()), 'border: 0; background: transparent; cursor: pointer; padding: 4px 0; font: inherit; color: #666')
+      fold.setAttribute('aria-expanded', String(nothingOpen))
+      dock.append(fold)
+      if (nothingOpen) for (const p of nothing) dock.append(el('div', p.name, 'padding: 2px 4px 2px 16px; color: #888'))
+    }
+    if (chosen >= 0) dock.append(values(some[chosen]))
+  }
+
   /**
    * The form for `b`'s values. A value chosen from a list has a dropdown of those it can run with, given the others
    * and what's typed. Values from the page are grouped, with the elements that give each one under it. A `string` or
    * `nat` is typed; left empty, it's `_`, which the runner will make up.
+   *
+   * A pattern's form is the same, but nothing is run: a dropdown has the values that give an element, and the footer
+   * says how many elements match. They're outlined over the app while the form is open, except while a value or an
+   * element in a dropdown is hovered, which outlines its own. Its `string`s and `nat`s are required: until each is typed, nothing matches, and
+   * the dropdowns are disabled.
    */
-  function values(b: Listed) {
+  function values(b: Listed | ListedPattern) {
     const f = form!
+    const pattern = !('make' in b)
     const box = el('div', '', 'margin-top: 8px; padding: 8px 10px; border: 1px solid #999; border-radius: 6px; background: #fff; display: flex; flex-direction: column; gap: 6px')
     const isTyped = (kind: string) => kind === 'string' || kind === 'nat'
 
@@ -419,11 +498,14 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     const key = JSON.stringify([b.name, at, typed])
     if (choices?.key !== key) choices = { key, found: b.choices(typed) }
     const found = choices.found
+    // a pattern's typed values that aren't, yet: a nat that isn't one isn't either
+    const missing = pattern ? b.params.filter((p) => isTyped(p.kind) && !(p.name in typed)).map((p) => p.name) : []
 
     const fromList = b.params.filter((p) => !isTyped(p.kind))
     const fromPage = fromList.filter((p) => p.kind === 'page')
     // a chosen value that what's typed rules out: it turns red, and doesn't narrow the others
-    const red = new Set(fromList.filter((p) => p.name in f.chosen && !found.some((c) => c.values[p.name] === f.chosen[p.name])).map((p) => p.name))
+    // (not until everything a pattern needs is typed: until then nothing matches)
+    const red = new Set(missing.length ? [] : fromList.filter((p) => p.name in f.chosen && !found.some((c) => c.values[p.name] === f.chosen[p.name])).map((p) => p.name))
     const fits = (c: (typeof found)[number], except?: string) =>
       fromList.every((q) => q.name === except || red.has(q.name) || !(q.name in f.chosen) || c.values[q.name] === f.chosen[q.name])
     const choose = (name: string, v: unknown) => {
@@ -444,12 +526,13 @@ export function debug(src: string, file: string, html: string, seed: number, ste
         const input = el('input', '', `font: inherit; width: 180px; padding: 2px 6px; border: 1px solid ${notNat.has(p.name) ? '#c0271c; background: #fdecea' : '#999'}; border-radius: 4px`)
         input.value = f.typed[p.name] ?? ''
         input.placeholder = '_'
-        input.title = `leave it _ and the runner makes up a ${p.kind}`
+        input.title = pattern ? `required: type a ${p.kind}` : `leave it _ and the runner makes up a ${p.kind}`
         input.dataset.key = `typed ${p.name}`
         input.setAttribute('aria-label', p.name)
         input.oninput = () => ((f.typed[p.name] = input.value), draw())
         line.append(input)
         if (notNat.has(p.name)) line.append(el('span', 'a nat is a whole number, 0 or more', 'color: #a3170f; font: 12px/1.4 system-ui, sans-serif'))
+        else if (missing.includes(p.name)) line.append(el('span', 'required', 'color: #666; font: 12px/1.4 system-ui, sans-serif'))
         continue
       }
       const v = f.chosen[p.name]
@@ -457,6 +540,8 @@ export function debug(src: string, file: string, html: string, seed: number, ste
       field.dataset.key = `field ${p.name}`
       field.setAttribute('aria-expanded', String(f.open === p.name))
       field.setAttribute('aria-label', p.name)
+      field.disabled = missing.length > 0
+      if (field.disabled) field.style.cssText += '; border-color: #ccc; background: #f3f3f0; color: #6b6b66; cursor: default'
       line.append(field)
       if (red.has(p.name)) line.append(el('span', `ruled out by what's typed`, 'color: #a3170f; font: 12px/1.4 system-ui, sans-serif'))
       // an element gives every value from the page, and no case or number
@@ -471,6 +556,21 @@ export function debug(src: string, file: string, html: string, seed: number, ste
     // the step, as it would be written, and whether it can run with these values
     const shown = b.params.map((p) => `${p.name}: ${isTyped(p.kind) ? (p.name in typed ? b.describe(p.name, typed[p.name]) : '_') : show(p.name, f.chosen[p.name])}`)
     box.append(el('div', `${b.name.slice(0, b.name.indexOf('('))}(${shown.join(', ')})`, 'color: #2357c6; white-space: pre-wrap; padding-top: 4px; border-top: 1px solid #eee'))
+    if (pattern) {
+      // how many elements it matches with these values, or why none can yet
+      const all = new Set(found.filter((c) => fits(c)).flatMap((c) => c.elements))
+      // outlined over the app the whole time the form is open
+      matched = [...all]
+      const names = (ns: string[]) => (ns.length === 1 ? ns[0] : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`)
+      const [text, ok] =
+        notNat.size ? ['a nat is a whole number, 0 or more', false]
+        : missing.length ? [`type ${names(missing)} to see what it matches`, false]
+        : red.size ? [`a value in red is ruled out by what's typed`, false]
+        : all.size ? [all.size === 1 ? '1 element' : `${all.size} elements`, true]
+        : ['matches nothing', false]
+      box.append(el('div', text, `font: 12px/1.4 system-ui, sans-serif; color: ${ok ? '#1d6b37' : '#a3170f'}`))
+      return box
+    }
     const can = !notNat.size && !red.size && found.some((c) => fits(c))
     const why = notNat.size ? `can't run: a nat is a whole number, 0 or more` : red.size ? `can't run: a value in red is ruled out by what's typed` : can ? 'can run' : `can't run: its \`where\` doesn't hold with these values`
     const foot = el('div', '', 'display: flex; align-items: center; gap: 10px')
@@ -512,7 +612,7 @@ export function debug(src: string, file: string, html: string, seed: number, ste
       o.className = 'opt'
       o.setAttribute('role', 'option')
       o.onmouseenter = () => light(els)
-      o.onmouseleave = () => light([])
+      o.onmouseleave = () => light(matched)
       return o
     }
     list.append(option('_', () => {

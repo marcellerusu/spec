@@ -784,6 +784,23 @@ describe('walks', () => {
     assert.deepEqual(await listed(LIST.replace('<ul></ul>', '<ul><li>x</li></ul>')), ['add(s)', 'click_item(s)', 'add_new(s)', 'count(n)', 'flagged(on)'])
   })
 
+  test('the debugger lists the patterns, and which match nothing: one with a typed input may match, as nothing is typed yet', async () => {
+    const spec = ADD + `
+      pattern item(s: string) is <li>{s}</li>
+      pattern near(n: nat) is <li data-n={(n - 1)..=(n + 1)} />
+      pattern flag(on: bool) is <p data-on={on} />
+      pattern adder is <button>add</button>`
+    const listed = (body: string) =>
+      runner.page.evaluate(([src, html]) => {
+        const stop = (globalThis as any).runner.debugWalk(src, 'a.spec', html, 7, 0).at(0)
+        const all = stop.patterns()
+        stop.app.close()
+        return all.map((p: any) => `${p.name} ${p.matches}`)
+      }, [spec, `<!doctype html><body>${body}</body>`])
+    assert.deepEqual(await listed(LIST), ['item(s) false', 'near(n) true', 'flag(on) false', 'adder() true'])
+    assert.deepEqual(await listed(LIST.replace('<ul></ul>', '<ul><li>x</li></ul><p data-on="true"></p>')), ['item(s) true', 'near(n) true', 'flag(on) true', 'adder() true'])
+  })
+
   test('an exploration goes on after a step that fails, and a step is made from the values chosen and typed', async () => {
     const html = `<!doctype html><body>${LIST}</body>`
     const r = await runner.page.evaluate(([src, html]) => {

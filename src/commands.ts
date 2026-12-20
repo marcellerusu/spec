@@ -148,6 +148,27 @@ export function nameOf(b: Behaviour, c: Values): string {
   return inputs.length ? `${b.name}(${inputs.map((k) => `${k}: .${c[k]}`).join(', ')})` : b.name
 }
 
+// ---- patterns -----------------------------------------------------------------
+
+/**
+ * A pattern the spec declares, as the debugger's patterns tab lists it. Each parameter is read off the page (`page`),
+ * as a behaviour's values are, unless it can't be: it goes through arithmetic, it's under a pattern that calls itself,
+ * or only some alternatives of `p | q` read it. Then it's an input: an enum's cases, `true` or `false`, or typed.
+ */
+export type DeclaredPattern = {
+  kind: 'pattern'
+  name: string
+  /** its parameters, in order, and where each one's value comes from */
+  params: { name: string; kind: 'page' | 'enum' | 'bool' | 'string' | 'nat'; cases?: string[] }[]
+  /** one of its parameter's values, as the spec writes it: `"a"`, `3`, `State.open` */
+  describe(param: string, v: unknown): string
+  /**
+   * it with `values`: its inputs' values, and maybe some read off the page. Those read off the page that have no value
+   * are variables, so finding it reads them. A pattern that calls itself is a query: the runner finds its elements
+   */
+  apply(values: Values): Pattern | Query
+}
+
 // ---- invariants -------------------------------------------------------------
 
 /**

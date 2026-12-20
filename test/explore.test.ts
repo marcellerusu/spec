@@ -18,7 +18,9 @@ behaviour name(s: string, n: nat) where some(<li>{s}</li>) and none(<li data-x={
 behaviour mode(m: Mode, on: bool) where on == true {}
 behaviour row(y: nat) where some(<i data-y={y} />) {}
 behaviour many(n: nat) where some(<b data-n={n} />) {}
-behaviour boom() { assert some(<p />) }`
+behaviour boom() { assert some(<p />) }
+pattern at(x: nat, y: nat) is <li data-x={x} data-y={y} />
+pattern near(n: nat, y: nat) is <li data-x={(n - 1)..=(n + 1)} data-y={y} />`
 
 let browser: Browser
 let page: Page
@@ -30,7 +32,7 @@ before(async () => {
   const load0 = page.locator('li.step').first()
   await load0.hover()
   await load0.getByRole('button', { name: 'explore' }).click()
-  await page.getByText('can run after step 0').waitFor()
+  await page.getByText('paused at step 0 · click to interact').waitFor()
 })
 after(() => browser.close())
 
@@ -154,31 +156,31 @@ test('running a step adds it to the exploration, with the values left _ picked, 
   await field('x').click()
   await option('x', /^1\s+1 element$/).click()
   await run()
-  await page.getByText('can run after step 1').waitFor()
+  await page.getByText('paused at step 1 · click to interact').waitFor()
   assert.equal(await step(1).innerText(), '1  cell(x: 1, y: 0)')
   assert.equal(await page.getByText('cell(x: 1, y: 0)', { exact: true }).count(), 0) // the form is closed
   // s from the page, n made up: with which the where holds
   await page.getByRole('button', { name: 'name(s, n)' }).click()
   await run()
-  await page.getByText('can run after step 2').waitFor()
+  await page.getByText('paused at step 2 · click to interact').waitFor()
   assert.match(await step(2).innerText(), /^2\s+name\(s: "[abc]", n: \d+\)$/)
 })
 
 test('a step that fails is shown, and the exploration goes on after it', async () => {
   await page.getByRole('button', { name: 'boom()' }).click()
   await run()
-  await page.getByText('can run after step 3').waitFor()
+  await page.getByText('paused at step 3 · click to interact').waitFor()
   assert.equal(await page.getByText(/^assert failed/).isVisible(), true)
   await page.getByRole('button', { name: 'mode(m, on)' }).click()
   await run()
-  await page.getByText('can run after step 4').waitFor()
+  await page.getByText('paused at step 4 · click to interact').waitFor()
   assert.equal(await step(3).evaluate((e) => getComputedStyle(e).color), 'rgb(187, 0, 0)')
   assert.equal(await page.getByText(/^assert failed/).count(), 0) // step 4 didn't fail
 })
 
 test('adding a step in the middle of the exploration asks to throw away the rest', async () => {
   await step(1).click()
-  await page.getByText('can run after step 1').waitFor()
+  await page.getByText('paused at step 1 · click to interact').waitFor()
   await page.getByRole('button', { name: 'boom()' }).click()
   await run()
   await page.getByText('Throw away the rest of this exploration to add a step here?').waitFor()
@@ -186,7 +188,49 @@ test('adding a step in the middle of the exploration asks to throw away the rest
   assert.equal(await step(4).count(), 1)
   await run()
   await page.getByRole('button', { name: 'throw it away and add' }).click()
-  await page.getByText('can run after step 2').waitFor()
+  await page.getByText('paused at step 2 · click to interact').waitFor()
   assert.equal(await step(2).innerText(), '2  boom()')
   assert.equal(await step(3).count(), 0)
+})
+
+test('choosing a pattern opens its form: a dropdown has the values that give an element, and the footer counts the matches', async () => {
+  await page.getByRole('tab', { name: 'patterns', exact: true }).click()
+  await page.getByRole('button', { name: 'at(x, y)' }).click()
+  await call('at(x: _, y: _)').waitFor()
+  assert.equal(await page.getByText('3 elements', { exact: true }).isVisible(), true)
+  assert.equal(await lit(), 3) // outlined while the form is open
+  assert.equal(await page.getByRole('button', { name: 'run', exact: true }).count(), 0)
+  await field('x').click()
+  assert.equal(await page.getByRole('listbox', { name: 'x' }).getByRole('option').count(), 3) // _, 0 and 1
+  await option('x', /^0\s+2 elements$/).click()
+  await call('at(x: 0, y: _)').waitFor()
+  assert.equal(await page.getByText('2 elements', { exact: true }).isVisible(), true)
+  assert.equal(await lit(), 2)
+  // hovering a value outlines its elements instead, until the mouse leaves
+  await field('y').click()
+  await option('y', /^1\s+1 element$/).hover()
+  assert.equal(await lit(), 1)
+  await page.mouse.move(0, 0)
+  assert.equal(await lit(), 2)
+  // closing the form takes them away
+  await page.getByRole('button', { name: 'at(x, y)' }).click()
+  assert.equal(await lit(), 0)
+})
+
+test(`a pattern's typed value is required: until it's typed, the dropdowns are disabled and nothing matches`, async () => {
+  await page.getByRole('button', { name: 'near(n, y)' }).click()
+  await call('near(n: _, y: _)').waitFor()
+  assert.equal(await page.getByText('type n to see what it matches').isVisible(), true)
+  assert.equal(await field('y').isDisabled(), true)
+  assert.equal(await lit(), 0)
+  const n = page.getByRole('textbox', { name: 'n' })
+  await n.fill('0') // data-x from -1 to 1: every <li>
+  assert.equal(await page.getByText('3 elements', { exact: true }).isVisible(), true)
+  assert.equal(await lit(), 3)
+  assert.equal(await field('y').isDisabled(), false)
+  await n.fill('x')
+  assert.equal(await page.getByText('a nat is a whole number, 0 or more').first().isVisible(), true)
+  await n.fill('5')
+  assert.equal(await page.getByText('matches nothing', { exact: true }).isVisible(), true)
+  assert.equal(await lit(), 0)
 })

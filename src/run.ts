@@ -1,6 +1,6 @@
 // Runs a spec: walks of behaviours, one after another, each from a fresh app. This is the browser's side: `browser.ts` calls `runSpec`.
 
-import { generate, isFiltered, isNumbers, isQuery, nameOf, Snapshot, type Behaviour, type Comprehension, type Query, type Command, type Cond, type Filtered, type Invariant, type Matches, type Values, type Where } from './commands.ts'
+import { generate, isFiltered, isNumbers, isQuery, nameOf, Snapshot, type Behaviour, type Comprehension, type DeclaredPattern, type Query, type Command, type Cond, type Filtered, type Invariant, type Matches, type Values, type Where } from './commands.ts'
 import { compile } from './lang/compile.ts'
 import { display, type Pattern } from './pattern.ts'
 import * as app from './app.ts'
@@ -122,6 +122,35 @@ class Run {
     for (const values of this.listed(b))
       if (this.passes(b, { ...values, ...typed }, unknown))
         found.push({ values, elements: fromPage ? elements(this.app.doc, b.apply({ ...values, ...typed })) : [] })
+    return found
+  }
+
+  /**
+   * Whether pattern `p` matches something now, for the debugger's list: some choice of its inputs from a list (an
+   * enum's cases, `true` or `false`) gives an element. One with a `string` or `nat` input does: what it matches depends
+   * on what's typed, and nothing is yet.
+   */
+  matchesSomething(p: DeclaredPattern): boolean {
+    if (p.params.some((q) => q.kind === 'string' || q.kind === 'nat')) return true
+    return inputsOf(p).some((c) => this.els(this.app.doc, p.apply(c)).length > 0)
+  }
+
+  /**
+   * For the debugger's form of pattern `p`: every choice of its values from a list (those read off the page, its
+   * enums' cases, `true` or `false`) that gives an element, given `typed`, its `string` and `nat` inputs. Each comes
+   * with the elements it gives. Nothing, until every one of them is typed.
+   */
+  patternChoices(p: DeclaredPattern, typed: Values): { values: Values; elements: Element[] }[] {
+    if (p.params.some((q) => (q.kind === 'string' || q.kind === 'nat') && !(q.name in typed))) return []
+    const found: { values: Values; elements: Element[] }[] = []
+    for (const inputs of inputsOf(p)) {
+      const node = p.apply({ ...inputs, ...typed })
+      // what's read off the page, read: each different reading, with the elements that give it
+      for (const read of isQuery(node) ? [{}] : findAll(this.app.doc, node)) {
+        const elements = this.els(this.app.doc, p.apply({ ...inputs, ...typed, ...read }))
+        if (elements.length) found.push({ values: { ...read, ...inputs }, elements })
+      }
+    }
     return found
   }
 
@@ -342,6 +371,12 @@ export function paramsOf(b: Behaviour): { name: string; kind: ParamKind }[] {
     return { name, kind: g.type === 'bool' ? 'bool' : g.type === 'nat' ? 'nat' : 'string' }
   })
 }
+/** Every choice of pattern `p`'s inputs from a list: its enums' cases, `true` or `false`. */
+function inputsOf(p: DeclaredPattern): Values[] {
+  const lists = p.params.flatMap((q): { name: string; values: unknown[] }[] => (q.kind === 'enum' ? [{ name: q.name, values: q.cases! }] : q.kind === 'bool' ? [{ name: q.name, values: [true, false] }] : []))
+  return lists.reduce<Values[]>((all, { name, values }) => all.flatMap((c) => values.map((v) => ({ ...c, [name]: v }))), [{}])
+}
+
 /** The inputs that are typed in the debugger: `string`s and `nat`s. */
 const typedOf = (b: Behaviour) => paramsOf(b).filter((p) => p.kind === 'string' || p.kind === 'nat').map((p) => p.name)
 
@@ -444,12 +479,13 @@ export function runSpec(src: string, file: string, html: string, { walks, steps,
   return { results: [...results.values()], steps: taken }
 }
 
-/** The spec's invariants, and every behaviour with each combination of its enum inputs. */
-function prepare(src: string, file: string): { invariants: Invariant[]; variants: Variant[] } {
-  const decls: (Behaviour | Invariant)[] = Object.values(compile(src, file))
+/** The spec's invariants, every behaviour with each combination of its enum inputs, and its patterns (for the debugger). */
+function prepare(src: string, file: string): { invariants: Invariant[]; variants: Variant[]; patterns: DeclaredPattern[] } {
+  const decls: (Behaviour | Invariant | DeclaredPattern)[] = Object.values(compile(src, file))
   const invariants = decls.filter((d) => d.kind === 'invariant')
   const variants = decls.filter((d) => d.kind === 'behaviour').flatMap((b) => b.cases.map((inputs) => ({ b, inputs, name: nameOf(b, inputs) })))
-  return { invariants, variants }
+  const patterns = decls.filter((d) => d.kind === 'pattern')
+  return { invariants, variants, patterns }
 }
 
 /** A fresh copy of the app, with walk `walkSeed`'s randomness. Each copy starts the same way, so a replay chooses what the walk did. */
@@ -479,9 +515,10 @@ export type DebugStep = WalkStep
 /**
  * Where the debugger has got to: the app after some steps. `failure` is the shown step's, if it failed; a failure
  * doesn't stop the steps after it, and `failed` says which steps failed, 0 being page load. `behaviours` lists every
- * behaviour, written with its parameters (`toggle_item(desc, checked)`), and whether it can run now.
+ * behaviour, written with its parameters (`toggle_item(desc, checked)`), and whether it can run now. `patterns` lists
+ * the spec's patterns, for the patterns tab.
  */
-export type Stop = { app: app.App; failure?: Omit<FailureReport, 'walk'>; failed: number[]; problem?: string; behaviours(): Listed[] }
+export type Stop = { app: app.App; failure?: Omit<FailureReport, 'walk'>; failed: number[]; problem?: string; behaviours(): Listed[]; patterns(): ListedPattern[] }
 /** A behaviour, as the debugger lists it after a step: whether it can run, and for its form, the values it can run with. */
 export type Listed = {
   name: string
@@ -498,13 +535,26 @@ export type Listed = {
   make(chosen: Values, typed: Values): DebugStep | undefined
 }
 
+/** A pattern, as the debugger's patterns tab lists it after a step. */
+export type ListedPattern = {
+  /** written with its parameters: `around(x, y, state, mine)` */
+  name: string
+  /** see `Run.matchesSomething` */
+  matches: boolean
+  params: DeclaredPattern['params']
+  /** a value of `param`, as the spec writes it */
+  describe(param: string, v: unknown): string
+  /** see `Run.patternChoices` */
+  choices(typed: Values): { values: Values; elements: Element[] }[]
+}
+
 /**
  * The walk the report shows for `seed`, as the debugger steps through it: run as `--walks 1` does, then shrunk if it
  * fails. `at(k, plan)` is a fresh app after the first `k` steps of `plan` (the walk's, or an exploration's), kept
  * open: the caller closes it.
  */
 export function debugWalk(src: string, file: string, html: string, seed: number, steps: number) {
-  const { invariants, variants } = prepare(src, file)
+  const { invariants, variants, patterns: declaredPatterns } = prepare(src, file)
   const walkSeed = seed >>> 0
   const { walk, found } = walkOnce(fresh(html, invariants, walkSeed), variants, walkSeed, steps)
   const plan: DebugStep[] = found ? shrink(() => fresh(html, invariants, walkSeed), found, true).walk : walk
@@ -525,6 +575,14 @@ export function debugWalk(src: string, file: string, html: string, seed: number,
           describe: b.describe,
           choices: (typed) => run.choices(b, typed),
           make: (chosen, typed) => run.make(b, chosen, typed),
+        }))
+      const patterns = (): ListedPattern[] =>
+        declaredPatterns.map((p) => ({
+          name: `${p.name}(${p.params.map((q) => q.name).join(', ')})`,
+          matches: run.matchesSomething(p),
+          params: p.params,
+          describe: p.describe,
+          choices: (typed) => run.patternChoices(p, typed),
         }))
       const failed: number[] = []
       let failure: Stop['failure']
@@ -549,9 +607,9 @@ export function debugWalk(src: string, file: string, html: string, seed: number,
         let outcome = 'ok' as Outcome
         attempt(i + 1, () => void (outcome = run.step({ ...s })))
         // a replay of the same steps, from the same seed, does the same: unless the app has randomness that isn't seeded
-        if (outcome === 'disabled') return { app: run.app, behaviours, failed, problem: `step ${i + 1} can't happen this time: its \`where\` doesn't hold` }
+        if (outcome === 'disabled') return { app: run.app, behaviours, patterns, failed, problem: `step ${i + 1} can't happen this time: its \`where\` doesn't hold` }
       }
-      return { app: run.app, behaviours, failed, failure }
+      return { app: run.app, behaviours, patterns, failed, failure }
     },
   }
 }
