@@ -92,6 +92,8 @@ skill, which tells an agent not to run it itself: it waits for the window to be 
   - A dropdown only offers values with which the `where` can hold, given the other values chosen and what's typed.
   - A `string` or `nat` is a text field: empty is `_`, and hovering it says the runner will make one up. What's typed
     is trimmed at both ends. A `nat` that isn't a whole number is shown in red, with why.
+  - In a `nat`, arrow up and arrow down step it by 1, as in Chrome's DevTools: `_` becomes `0`, and it doesn't go
+    below `0`. They leave what isn't a whole number as it is. Only by 1 for now: no Shift, Alt or Cmd steps.
   - Once something is typed, a value chosen before that it rules out turns red: one with which, given what's typed,
     the `where` can't hold whatever the other values are. A red value doesn't narrow the others.
   - Under the values: the step as it would be written (`cell(x: 0, y: _)`), and whether it can run with them, or why

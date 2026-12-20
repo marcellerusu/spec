@@ -530,6 +530,18 @@ export function debug(src: string, file: string, html: string, seed: number, ste
         input.dataset.key = `typed ${p.name}`
         input.setAttribute('aria-label', p.name)
         input.oninput = () => ((f.typed[p.name] = input.value), draw())
+        // in a nat, the arrows step it by 1, as in DevTools: from _ to 0, and not below 0. Not what isn't a whole number
+        if (p.kind === 'nat')
+          input.onkeydown = (e) => {
+            if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return
+            const text = input.value.trim()
+            if (text !== '' && !/^\d+$/.test(text)) return
+            e.preventDefault() // not the caret's move to the start or the end: it goes to the end of the new number
+            input.value = String(text === '' ? 0 : Math.max(0, Number(text) + (e.key === 'ArrowUp' ? 1 : -1)))
+            input.setSelectionRange(input.value.length, input.value.length)
+            f.typed[p.name] = input.value
+            draw()
+          }
         line.append(input)
         if (notNat.has(p.name)) line.append(el('span', 'a nat is a whole number, 0 or more', 'color: #a3170f; font: 12px/1.4 system-ui, sans-serif'))
         else if (missing.includes(p.name)) line.append(el('span', 'required', 'color: #666; font: 12px/1.4 system-ui, sans-serif'))

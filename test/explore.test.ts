@@ -234,3 +234,21 @@ test(`a pattern's typed value is required: until it's typed, the dropdowns are d
   assert.equal(await page.getByText('matches nothing', { exact: true }).isVisible(), true)
   assert.equal(await lit(), 0)
 })
+
+test('in a nat, arrow up and down step it by 1, from _ to 0, and not below 0', async () => {
+  const n = page.getByRole('textbox', { name: 'n' })
+  await n.fill('')
+  await n.press('ArrowUp')
+  assert.equal(await n.inputValue(), '0')
+  await n.press('ArrowUp')
+  await n.press('ArrowUp')
+  await call('near(n: 2, y: _)').waitFor()
+  await page.keyboard.type('7') // the caret is at the end
+  await call('near(n: 27, y: _)').waitFor()
+  await n.fill('1')
+  for (let i = 0; i < 3; i++) await n.press('ArrowDown')
+  assert.equal(await n.inputValue(), '0')
+  await n.fill('x')
+  await n.press('ArrowUp')
+  assert.equal(await n.inputValue(), 'x')
+})
