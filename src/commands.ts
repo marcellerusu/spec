@@ -11,18 +11,50 @@ export type Where = { file: string; line: number; code: string }
  * `for d in all(p) where cond` in a condition: the elements matching `node` (`list` and `read` together) for which
  * some way of reading their values through `read` passes `where`. Every element matching `list` has to fit `read`.
  */
-export type Filtered = { list: Pattern; read: Pattern; node: Pattern; where: (b: Values) => Cond[]; at: Where }
+export type Filtered = { list: Pattern | Snapshot | Query; read: Pattern; node: Pattern; where: (b: Values) => Cond[]; at: Where }
+
+/**
+ * `result for d in all(list) where cond`: for each element of `list` with a way of reading `d` that passes `where`, the
+ * elements matching `result`, built with those values. It's a `Filtered` that gives other elements than its own.
+ */
+export type Comprehension = Filtered & { result: (b: Values) => Pattern | Query }
+/**
+ * Elements found by asking the page, not by looking at each element alone: those matching `pattern`, those each
+ * comprehension gives, and those of each of `parts`. `p | q` joins them.
+ */
+export type Query = {
+  pattern: Pattern
+  comps: Comprehension[]
+  parts: Query[]
+  /** `q & p`: only the elements that also match this */
+  only?: Pattern
+  /** a call to a pattern that calls itself, as its name and arguments: each one is expanded once, so a cycle ends */
+  call?: string
+}
+export const isQuery = (m: unknown): m is Query => typeof m === 'object' && m !== null && 'comps' in m
+
+/**
+ * `name := all(p)`: copies of the elements matching `p`, made when it's reached. A behaviour's body is built afresh each
+ * time it runs, so each run has its own.
+ *
+ * * Not a final design: each element is deep-copied (`cloneNode(true)`), with everything inside it, because a pattern
+ * read from it later can look at what's inside. On a big page that could be slow.
+ */
+export class Snapshot {
+  els: Element[] = []
+  constructor(readonly name: string) {}
+}
 /** `for n in lo..=hi where cond` in a condition: the conditions for each number in the range. It counts the numbers whose conditions all hold. */
 export type Numbers = { each: Cond[][] }
 /** What `some`, `none` and `len` count. */
-export type Matches = Pattern | Filtered | Numbers
+export type Matches = Pattern | Filtered | Numbers | Query
 export const isFiltered = (m: Matches): m is Filtered => 'where' in m
 export const isNumbers = (m: Matches): m is Numbers => 'each' in m
 
 /** A yes/no question about the page. Evaluated by the interpreter when it's reached. */
 export type Cond =
   | { kind: 'some' | 'none'; node: Matches }
-  | { kind: 'fits'; node: Pattern; read: Pattern }
+  | { kind: 'fits'; node: Pattern | Snapshot | Query; read: Pattern } // every element of `node` matches `read`
   | { kind: 'count'; l: Matches | number; r: Matches | number } // l == r, a pattern being how many elements match it
   | { kind: 'known'; ok: boolean } // a comparison of values, which doesn't depend on the page
   | { kind: 'invalid'; message: string; where: Where } // a value had the wrong type: fails the run when it's reached
@@ -35,7 +67,8 @@ export type Command =
   | { kind: 'drag'; node: Pattern; to: Pattern; where: Where }
   | { kind: 'type'; text: string; node: Pattern; where: Where } // replaces what's in the field
   | { kind: 'keypress'; key: Key; where: Where }
-  | { kind: 'forAll'; node: Pattern; body: (b: Values) => Command[]; where: Where; show(b: Values): string } // `show`: its line, with the values read
+  | { kind: 'forAll'; node: Pattern; from?: Snapshot | Query; body: (b: Values) => Command[]; where: Where; show(b: Values): string } // `show`: its line, with the values read. `from`: read from these elements, not the page
+  | { kind: 'remember'; node: Pattern | Query; into: Snapshot; where: Where } // name := all(node)
   | { kind: 'when'; cond: Cond; body: Command[]; where: Where }
   | { kind: 'within'; node: Pattern; body: Command[]; where: Where; label: string } // `body` only looks inside the one element matching `node`
   | { kind: 'call'; behaviour: Behaviour; c: Values; where: Where }

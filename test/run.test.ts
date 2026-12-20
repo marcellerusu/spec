@@ -116,6 +116,76 @@ describe('patterns', () => {
     await expect('pass', '<i></i><b></b>', `behaviour b() { click <i /> | <u /> }`)
   })
 
+  test('several values for an argument: the pattern with each one, as alternatives', async () => {
+    const page = cell(0, 0, 'open', 'false') + cell(1, 0, 'init', 'true') + cell(2, 1, 'flagged', 'true')
+    await holds(page, {
+      yes: ['len(cell(state: .init | .flagged)) == 2', 'len(cell(state: .open | .init, mine: true)) == 1',
+        'len(cell(x: 0 | 2, y: 0 | 1)) == 2', 'len(cell(x: 1 | 1)) == 1', 'none(cell(state: .open | .init, y: 1))'],
+      no: ['some(cell(state: .open | .init, x: 2))'],
+    })
+    assert.deepEqual(await reads(page, 'x: nat, y: nat', 'cell(x, y, state: .init | .flagged)'), [{ x: 1, y: 0 }, { x: 2, y: 1 }])
+  })
+
+  test('a comprehension: what its result matches, for each element whose values pass its where', async () => {
+    // x: 0 1 2
+    // y0 i o f
+    // y1 i i o   (mines at (2, 0) and (0, 1))
+    const page = cell(0, 0, 'init', 'false') + cell(1, 0, 'open', 'false') + cell(2, 0, 'flagged', 'true') +
+      cell(0, 1, 'init', 'true') + cell(1, 1, 'init', 'false') + cell(2, 1, 'open', 'false')
+    const open = 'for cell(x: x1) in all(cell(state: .open))'
+    await holds(page, {
+      yes: [
+        `len(cell(x: x1) ${open}) == 4`,
+        `len(cell(state: .init) ${open}) == 3`, // each element counts once, whichever values gave it
+        `len(cell(x: x1, y: y1) for cell(x: x1, y: y1) in all(cell()) where some(cell(x: x1, y: y1, mine: true))) == 2`,
+        `len(around(x: x1, y: y1) for cell(x: x1, y: y1) in all(cell(state: .flagged))) == 4`,
+        // the for takes only the pattern right before it
+        `len(cell(state: .init) & cell(x: x1) ${open}) == 1`,
+        `len(cell(x: 0, y: 0) | cell(x: x1) ${open} where 1 == 2) == 1`,
+        `len((cell(x: x1) for cell(x: x1) in all(cell(state: .flagged))) & cell(state: .open)) == 1`,
+        // a comprehension in all(...): its elements, read through the pattern after for
+        `len(for cell(x: a) in all(cell(x: x1) ${open}) where a == 2) == 2`,
+        `none(cell(x: x1) for cell(x: x1) in all(cell(state: .open)) where some(cell(x: x1, state: .flagged)) and none(cell(x: x1, mine: true)))`,
+      ],
+      no: [`some(cell(x: x1) ${open} where 1 == 2)`],
+    })
+    await expect('pass', page, `
+      pattern columns_of(state: State) is cell(x: x1) for cell(x: x1) in all(cell(state))
+      pattern opened is columns_of(state: .open)
+      behaviour b() {
+        assert len(columns_of(state: .flagged)) == 2 and len(opened) == 4
+        r := all(opened)
+        for cell(x: a, y: b) in all(opened) { assert some(cell(x: a, y: b)) }
+        assert len(for cell(x: a) in r) == 4
+      }`)
+  })
+
+  test('a pattern that calls itself: every call it reaches, each gone into once', async () => {
+    // x: 0 1 2 3
+    // y0 i i i i*    (* a mine)
+    // y1 i i i i
+    // y2 o f i i
+    const rows = ['iiii', 'iiii', 'ofii']
+    const states: Record<string, string> = { i: 'init', o: 'open', f: 'flagged' }
+    const page = rows.flatMap((row, y) => [...row].map((c, x) => cell(x, y, states[c], String(x === 3 && y === 0)))).join('')
+    const CASCADE = `pattern cascade(x: nat, y: nat) is
+      cell(x, y) | cascade(x: x1, y: y1) for cell(x: x1, y: y1) in all(around(x, y, state: .init)) where none(around(x, y, mine: true))`
+    // from (0, 0) it floods every .init cell it reaches through cells with no mines around, and stops at the
+    // numbers: (2, 0), (2, 1) and (3, 1) are next to the mine, so it doesn't go on from them
+    const nine = 'len(cascade(x: 0, y: 0)) == 9'
+    await expect('pass', page, `${CASCADE} behaviour b() {
+      assert ${nine}
+      assert none(cascade(x: 0, y: 0) & (cell(state: .open) | cell(state: .flagged) | cell(mine: true)))
+      assert len(cascade(x: 3, y: 0)) == 1 and len(cascade(x: 2, y: 0)) == 1
+      assert len(cell(state: .init) & cascade(x: 0, y: 0)) == 9
+      assert len(cascade(x: 0, y: 0) | cascade(x: 3, y: 2)) == 9
+      assert len((cell(x: 3) & cascade(x: 0, y: 0)) | cascade(x: 3, y: 2)) == 9
+      assert len(cascade(x: x1, y: y1) for cell(x: x1, y: y1) in all(cell(y: 0, x: 0 | 3))) == 10
+      r := all(cascade(x: 0, y: 0))
+      assert len(for cell(x: a, y: b) in r) == 9
+    }`)
+  })
+
   test('|: values are read through every alternative', async () => {
     const P = `pattern either(x: nat, y: nat) is <a data-x={x} data-y={y} /> | <b data-x={x} />`
     assert.deepEqual(await reads(`<a data-x="1" data-y="5"></a><b data-x="2"></b><b data-x="1"></b>`, 'x: nat', `<a data-x={x} data-y={5} /> | <b data-x={x} />`), [{ x: 1 }, { x: 2 }])
@@ -266,6 +336,50 @@ describe('behaviours', () => {
       assert len(cell(state: .init)) == 1
     }`)
     await expect(/doesn't fit/, cell(0, 0, 'open', 'false') + `<b data-state="open"></b>`, `behaviour b() { for cell(x) in all(<any data-state="open" />) {} }`)
+  })
+
+  test('name := all(p): the elements as they were, used after an action', async () => {
+    // a click opens every cell and removes the one at x = 1
+    const act = `<button>go</button><script>document.querySelector('button').onclick = () => {
+      for (const b of document.querySelectorAll('b')) b.dataset.state = 'open'
+      document.querySelector('[data-x="1"]').remove()
+    }</script>`
+    const page = cell(0, 0, 'init', 'false') + cell(1, 0, 'init', 'false') + act
+    await expect('pass', page, `behaviour b() {
+      before := all(cell())
+      click <button />
+      for cell(x: x1, state: s) in before { assert s == .init }
+      assert len(for cell(x: x1) in before) == 2
+      assert len(for cell(x: x1) in before where some(cell(x: x1, state: .open))) == 1
+      assert none(for cell(x: x1) in before where some(cell(x: x1, state: .init)))
+    }`)
+    // a for over it goes through what it was, not the page now
+    await expect(/assert failed/, page, `behaviour b() {
+      before := all(cell())
+      click <button />
+      for cell(x: x1) in before { assert some(cell(x: x1)) }
+    }`)
+    await expect(/an element in before doesn't fit/, page, `behaviour b() { before := all(<button />) for cell(x: x1) in before {} }`)
+  })
+
+  test('a snapshot copies what is inside each element, and what is typed in a field', async () => {
+    const page = `<ul><li><i>milk</i></li></ul><input><button>go</button><script>document.querySelector('button').onclick = () => {
+      document.querySelector('ul').innerHTML = ''
+      document.querySelector('input').value = 'bye'
+    }</script>`
+    await expect('pass', page, `
+      pattern item(desc: string) is <li><i>{desc}</i></li>
+      pattern field(text: string) is <input>{text}</input>
+      behaviour b() {
+        type "hello" <input />
+        items := all(item())
+        fields := all(field())
+        click <button />
+        assert none(item())
+        for item(desc) in items { assert desc == "milk" }
+        for field(text) in fields { assert text == "hello" }
+        assert some(field(text: "bye"))
+      }`)
   })
 
   test('every combination of enum inputs is run, and other inputs are generated', async () => {

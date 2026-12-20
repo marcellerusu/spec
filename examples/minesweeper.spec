@@ -17,12 +17,11 @@ pattern around(x: nat, y: nat, state: State, mine: bool) is
   cell(state, mine)
     & <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} />
 
-invariant empty_cells_open_their_neighbours(x: nat, y: nat)
-  where some(cell(x, y, state: .open))
-    and none(around(x, y, mine: true))
-{
-  assert none(around(x, y, state: .init))
-}
+pattern cascade(x: nat, y: nat) is
+  cell(x, y)
+    | cascade(x: x1, y: y1)
+        for cell(x: x1, y: y1) in all(around(x, y, state: .init))
+        where none(around(x, y, mine: true))
 
 invariant cells_are_unique(x: nat, y: nat)
   where some(cell(x, y))
@@ -37,8 +36,24 @@ invariant board_matches_config(width: nat, height: nat, mines: nat)
   assert len(cell(mine: true)) == mines
 }
 
-behaviour open(x: nat, y: nat)
-  where some(cell(x, y, state: .init))
+behaviour open_empty(x: nat, y: nat)
+  where some(cell(x, y, state: .init, mine: false))
+{
+  before := all(cell())
+  region := all(cascade(x, y))
+  click cell(x, y)
+  for cell(x: x1, y: y1) in region {
+    assert some(cell(x: x1, y: y1, state: .open))
+  }
+  for cell(x: x1, y: y1, state) in before
+    where none(for cell(x: x2, y: y2) in region where (x2, y2) == (x1, y1))
+  {
+    assert some(cell(x: x1, y: y1, state))
+  }
+}
+
+behaviour open_mine(x: nat, y: nat)
+  where some(cell(x, y, state: .init, mine: true))
 {
   click cell(x, y)
   assert some(cell(x, y, state: .open))
@@ -59,10 +74,41 @@ behaviour choose_level(level: Level) {
   }
 }
 
-behaviour chord(x: nat, y: nat, input: Input)
+behaviour chord_empty(x: nat, y: nat, input: Input)
   where some(cell(x, y, state: .open))
     and len(around(x, y, state: .flagged))
      == len(around(x, y, mine: true))
+    and none(around(x, y, state: .flagged, mine: false))
+{
+  before := all(cell())
+  region := all(
+    cascade(x: x1, y: y1)
+      for cell(x: x1, y: y1) in all(around(x, y, state: .init))
+  )
+  match input {
+    .mouse {
+      click cell(x, y)
+    }
+    .spacebar {
+      hover cell(x, y)
+      keypress .space
+    }
+  }
+  for cell(x: x1, y: y1) in region {
+    assert some(cell(x: x1, y: y1, state: .open))
+  }
+  for cell(x: x1, y: y1, state) in before
+    where none(for cell(x: x2, y: y2) in region where (x2, y2) == (x1, y1))
+  {
+    assert some(cell(x: x1, y: y1, state))
+  }
+}
+
+behaviour chord_mine(x: nat, y: nat, input: Input)
+  where some(cell(x, y, state: .open))
+    and len(around(x, y, state: .flagged))
+     == len(around(x, y, mine: true))
+    and some(around(x, y, state: .flagged, mine: false))
 {
   match input {
     .mouse {
@@ -73,7 +119,7 @@ behaviour chord(x: nat, y: nat, input: Input)
       keypress .space
     }
   }
-  assert none(around(x, y, state: .init, mine: false))
+  assert none(around(x, y, state: .init, mine: true))
 }
 
 behaviour toggle_flag(x: nat, y: nat, state: State, input: Input)

@@ -1,10 +1,10 @@
 // Runs a spec: walks of behaviours, one after another, each from a fresh app. This is the browser's side: `browser.ts` calls `runSpec`.
 
-import { generate, isFiltered, isNumbers, nameOf, type Behaviour, type Command, type Cond, type Filtered, type Invariant, type Matches, type Values, type Where } from './commands.ts'
+import { generate, isFiltered, isNumbers, isQuery, nameOf, Snapshot, type Behaviour, type Comprehension, type Query, type Command, type Cond, type Filtered, type Invariant, type Matches, type Values, type Where } from './commands.ts'
 import { compile } from './lang/compile.ts'
 import { display, type Pattern } from './pattern.ts'
 import * as app from './app.ts'
-import { elements, findAll, readings } from './dom.ts'
+import { elements, findAll, findAllIn, readings, waysOf } from './dom.ts'
 
 /** What happened to an invariant, or to a behaviour with one combination of its enum inputs. */
 export type Result = {
@@ -175,8 +175,14 @@ class Run {
           this.all(cmd.body)
           this.scope = this.scope.slice(0, -1)
         })
-      case 'forAll':
-        for (const values of findAll(root(), cmd.node)) this.inside(cmd.show(values), values, () => this.all(cmd.body(values)))
+      case 'forAll': {
+        const found = cmd.from ? findAllIn(this.els(root(), cmd.from), cmd.node) : findAll(root(), cmd.node)
+        for (const values of found) this.inside(cmd.show(values), values, () => this.all(cmd.body(values)))
+        return
+      }
+      case 'remember':
+        // * not a final design: a deep copy of each element, which could be slow on a big page (see `Snapshot`)
+        cmd.into.els = this.els(root(), cmd.node).map((el) => el.cloneNode(true) as Element)
         return
       case 'call':
         if (this.canCall(cmd.behaviour, cmd.c)) return this.behaviour(cmd.behaviour, cmd.c)
@@ -239,7 +245,7 @@ class Run {
       typeof m === 'number' ? m
       : isNumbers(m) ? m.each.filter((conds) => conds.every((cond) => this.holds(cond, root))).length
       : isFiltered(m) ? this.filtered(root(), m)
-      : elements(root(), m).length
+      : this.els(root(), m).length
     switch (cond.kind) {
       case 'some':
         return count(cond.node) > 0
@@ -250,6 +256,7 @@ class Run {
       case 'known':
         return cond.ok
       case 'fits': {
+        if (!Array.isArray(cond.node)) return this.els(root(), cond.node).every((el) => waysOf(el, cond.read).length > 0)
         const read = new Set(elements(root(), cond.read))
         return elements(root(), cond.node).every((el) => read.has(el))
       }
@@ -258,11 +265,58 @@ class Run {
     }
   }
 
+  /**
+   * The elements of a pattern, a query or a snapshot, inside `root`. `expanded`: the calls to a pattern that calls itself
+   * that this has already gone into. Each is gone into once, and what it gives is added to the rest, so a cycle of calls
+   * ends, with every element they give between them: the flood fill of a `cascade`.
+   */
+  els(root: ParentNode, m: Pattern | Query | Snapshot, expanded = new Set<string>()): Element[] {
+    if (m instanceof Snapshot) return m.els
+    if (!isQuery(m)) return elements(root, m)
+    if (m.call) {
+      if (expanded.has(m.call)) return []
+      expanded.add(m.call)
+    }
+    // what's narrowed starts again: a call it skipped as gone into would be missing from it
+    const inner = m.only ? new Set<string>() : expanded
+    const found = new Set(elements(root, m.pattern))
+    for (const c of m.comps) for (const el of this.gives(root, c, inner)) found.add(el)
+    for (const q of m.parts) for (const el of this.els(root, q, inner)) found.add(el)
+    return m.only ? [...found].filter((el) => waysOf(el, m.only!).length) : [...found]
+  }
+
+  /** For each element of `f.list`, every way of reading it through `f.read`. Each one has to fit. */
+  ways(root: ParentNode, f: Filtered): Values[][] {
+    if (Array.isArray(f.list)) {
+      const read = new Set(elements(root, f.read))
+      if (!elements(root, f.list).every((el) => read.has(el))) throw new Failure(`an element in all(...) doesn't fit ${display(f.read)}`, f.at)
+      return readings(root, f.node)
+    }
+    const ways = this.els(root, f.list).map((el) => waysOf(el, f.read))
+    if (ways.some((w) => !w.length)) throw new Failure(`an element in ${f.list instanceof Snapshot ? f.list.name : 'all(...)'} doesn't fit ${display(f.read)}`, f.at)
+    return ways
+  }
+
+  /** Whether values read through `f.read` pass its `where`. */
+  kept = (root: ParentNode, f: Filtered, values: Values) => f.where(values).every((cond) => this.holds(cond, () => root))
+
   /** How many elements `for d in all(p) where cond` has: those with a way of reading `d` that passes `cond`. */
   filtered(root: ParentNode, f: Filtered): number {
-    const read = new Set(elements(root, f.read))
-    if (!elements(root, f.list).every((el) => read.has(el))) throw new Failure(`an element in all(...) doesn't fit ${display(f.read)}`, f.at)
-    return readings(root, f.node).filter((ways) => ways.some((values) => f.where(values).every((cond) => this.holds(cond, () => root)))).length
+    return this.ways(root, f).filter((ways) => ways.some((values) => this.kept(root, f, values))).length
+  }
+
+  /** The elements a comprehension gives: what its result matches, for each set of values that passes its `where`. */
+  gives(root: ParentNode, c: Comprehension, expanded: Set<string>): Element[] {
+    const found = new Set<Element>()
+    const seen = new Set<string>() // elements read the same way give the same elements
+    for (const ways of this.ways(root, c))
+      for (const values of ways) {
+        const key = JSON.stringify(values)
+        if (seen.has(key)) continue
+        seen.add(key)
+        if (this.kept(root, c, values)) for (const el of this.els(root, c.result(values), expanded)) found.add(el)
+      }
+    return [...found]
   }
 
   /** The one element an action is for. */

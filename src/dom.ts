@@ -37,6 +37,16 @@ export function findAll(root: ParentNode, p: Pattern): Values[] {
   return [...new Map(found.map((values) => [JSON.stringify(values), values])).values()]
 }
 
+/** Every way `el` itself (not what's inside it) matches `p`, through any alternative. */
+export const waysOf = (el: Element, p: Pattern): Values[] => p.flatMap((node) => (el.matches(selector(node)) ? match(el, node, {}) : []))
+
+/** `findAll` for a list of elements, each matched itself: the distinct values every alternative reads. */
+export function findAllIn(els: Element[], p: Pattern): Values[] {
+  const names = readsOf(p)
+  const found = els.flatMap((el) => waysOf(el, p)).map((values) => Object.fromEntries(names.map((name) => [name, values[name]])))
+  return [...new Map(found.map((values) => [JSON.stringify(values), values])).values()]
+}
+
 // what `candidates` works out from a pattern, once for each: the compiler keeps the patterns it makes, so the same
 // ones come back again and again
 const shapes = new WeakMap<PNode, { shape: string; exact: [string, string | number][]; id: string; wanted: string }>()

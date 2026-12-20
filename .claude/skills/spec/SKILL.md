@@ -106,13 +106,16 @@ behaviour toggle_item(desc: string, checked: bool)
 }
 ```
 
-- Arguments have no positions: each is labelled (`checked: true`), or is a variable with the parameter's name (`desc`). Leave a parameter out for any value: `item(desc)`, `item()`.
+- Arguments have no positions: each is labelled (`checked: true`), or is a variable with the parameter's name (`desc`). Leave a parameter out for any value: `item(desc)`, `item()`. A pattern's argument can be several values: `cell(state: .init | .flagged)` is either.
 - A parameter that a `some(...)` in the `where` reads comes from the page. Any other is an input: every case of an enum, every value of a range type (`digit: 1..=9`), a random value for other types. Use a range for a value from a small fixed set that isn't on the page, like the digit missing from a row, instead of a pattern that only exists to list it.
 - `{desc}` is the whole text of its element, so that text needs an element of its own. In a text field, it's what's in it now, which can be `""`.
 - `click`, `hover` and `type` need exactly one match. So do both sides of `drag p to q`.
 - A pattern matches its outermost element, so `click <dialog><button /></dialog>` clicks the dialog. To act on something inside, use `within <dialog /> { click <button /> }`. The outer pattern has to keep matching until the block ends.
+- To say what an action changed, keep the elements first with `before := all(p)`, act, then go through `for d in before`: its values are what they were, its `where` and block see the page now.
 - For "all", use `none` of the opposite, or `for ... in all(...)`. To say something about each match through its own values, use `none(for d in all(p) where ...)`.
 - `p | q` is every element matching either, each counted once: a cell's peers are `filled(row, ...) | filled(col, ...) | filled(band, stack, ...)`. Only what every alternative reads can be read back.
+- `p for d in all(q) where cond` is the elements matching `p` for each element of `q` read through `d`: e.g. the mines around each open cell. It only goes in `some`, `none`, `len` and `all(...)`, and the `for` takes only the pattern right before it.
+- A pattern can call itself as the whole result of a comprehension, with names its `for` reads as arguments: `pattern cascade(x, y) is cell(x, y) | cascade(x: x1, y: y1) for cell(x: x1, y: y1) in all(around(x, y, state: .init)) where none(around(x, y, mine: true))`. Each call is gone into once, so it's a flood fill.
 - To count or check values the page doesn't list, go through a range: `len(for d in 1..=9 where none(peer(..., value: d))) == 1`, instead of a pattern that only exists to list them.
 - `toggle_item` reads `checked` from the page, and `assert none(item(desc, checked))` says it flipped, whichever way it was.
 

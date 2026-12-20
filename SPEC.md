@@ -26,9 +26,9 @@ The spec is the source of truth. The loop:
   after an action, it checks the page as it is. An update that comes later, from a
   timer, a promise or a request, is too late, and the assertion fails.
 - **Unspecified behaviour is the spec author's responsibility.** Whatever the spec
-  doesn't constrain, the generated app is free to choose. Example:
-  `empty_cells_open_their_neighbours` below only asserts "not `init`", so a flagged
-  cell may stop the cascade or may not.
+  doesn't constrain, the generated app is free to choose. Example: `open_mine` in
+  `examples/minesweeper.spec` only asserts that the mine opens, so what losing does to the
+  rest of the board is up to the app.
 - **No ambiguity.** When there's a choice between short and explicit, the syntax
   is explicit. Every argument is written out, and every new name is made in a
   place you can see.
@@ -54,24 +54,26 @@ pattern around(x: nat, y: nat, state: State, mine: bool) is
   cell(state, mine)
     & <any data-x={(x - 1)..=(x + 1)} data-y={(y - 1)..=(y + 1)} />
 
+pattern cascade(x: nat, y: nat) is
+  cell(x, y)
+    | cascade(x: x1, y: y1)
+        for cell(x: x1, y: y1) in all(around(x, y, state: .init))
+        where none(around(x, y, mine: true))
+
 invariant cells_are_unique(x: nat, y: nat)
   where some(cell(x, y))
 {
   assert len(cell(x, y)) == 1
 }
 
-invariant empty_cells_open_their_neighbours(x: nat, y: nat)
-  where some(cell(x, y, state: .open))
-    and none(around(x, y, mine: true))
+behaviour open_empty(x: nat, y: nat)
+  where some(cell(x, y, state: .init, mine: false))
 {
-  assert none(around(x, y, state: .init))
-}
-
-behaviour open(x: nat, y: nat)
-  where some(cell(x, y, state: .init))
-{
+  region := all(cascade(x, y))
   click cell(x, y)
-  assert some(cell(x, y, state: .open))
+  for cell(x: x1, y: y1) in region {
+    assert some(cell(x: x1, y: y1, state: .open))
+  }
 }
 
 behaviour toggle_flag(x: nat, y: nat, state: State)
@@ -244,7 +246,7 @@ pattern name(param: type, ...) is <pattern>
 ```
 
 - The body is a literal, a call to another pattern, or several of those joined
-  with `&`.
+  with `&` or `|`. It can be a [comprehension](#comprehensions-p-for-d-in-allq) too.
 - A pattern with no parameters is a constant. A pattern whose
   parameters feed expressions (`x - 1`) is the same kind of thing. There's no
   separate "computed pattern".
@@ -272,6 +274,16 @@ cell(x: x1, y: y1, mine: true)
   there with a valid value. `state: _` says the same thing out loud.
 - A label that isn't a parameter, or a parameter given twice, is an error.
 - There's no variant syntax (`cell/open`). Pass a labelled argument instead.
+- **An argument can be several values, joined with `|`:** `cell(x, y, state: .init | .flagged)`
+  is `cell(x, y, state: .init) | cell(x, y, state: .flagged)`, so the rules of [`|`](#alternatives-)
+  hold: an element counts once, and only what every alternative reads can be read back.
+  - Any values: enum cases, numbers, strings, variables and arithmetic, e.g. `x: x1 | x1 + 1 | 3`.
+    Each is checked against the parameter's type, and `.open` gets its enum from it.
+  - With several such arguments, it's every combination: `cell(x: 0 | 1, y: 0 | 1)` is four cells.
+  - It needs a label: `cell(x | y)` is an error.
+  - `_` can't be one of them (it's already any value), and neither can a range.
+  - It's only for a pattern's arguments. A behaviour's argument, a name after `for` and an
+    attribute in a literal (`data-x={1 | 2}`) are one value each.
 
 ### Combining patterns: `&`
 
@@ -321,6 +333,55 @@ pattern peer(row: nat, col: nat, band: nat, stack: nat, value: nat) is
   that isn't read that way is an input, and a name after `for` has to be read by every alternative.
 - It works wherever a pattern does: `click p | q` still needs exactly one element.
 
+### Comprehensions: `p for d in all(q)`
+
+```
+pattern mines_around_open is
+  around(x: x1, y: y1, mine: true) for cell(x: x1, y: y1) in all(cell(state: .open))
+```
+
+For each element of `all(q)`, read through `d` as a [`for`](#for--in-all) would, the elements matching `p`
+built with those values. Like a list comprehension, a `map` that gives several elements for each.
+
+- **`where` filters:** `p for d in all(q) where cond` keeps only the elements of `q` whose values pass. It
+  looks at the page, like the `where` of a [`for` in a condition](#for-in-a-condition).
+- **An element counts once**, however many elements of `q` give it.
+- **The `for` takes the one pattern right before it**, so it binds tighter than `&` and `|`:
+  `a | b for ...` is `a | (b for ...)`, and `a & b for ...` is `a & (b for ...)`. To take more, use
+  parentheses: `(a | b) for ...`.
+- **It asks the page.** A pattern is about one element alone; a comprehension needs the other elements on
+  the page to say which ones it gives. So it only goes where the page is asked: `some`, `none`, `len`,
+  `all(...)` (also as a [snapshot](#snapshots-name--allp)), and in other patterns that end up there.
+  - Not in an action or a `within`, and not inside a literal. A `for` after an action's target is the
+    next statement: `click cell(x, y)` then `for ...`.
+  - `& p` narrows what it gives, so `p` has to be a pattern: two comprehensions can't be joined with `&`.
+  - Values aren't [read back](#reading-values-back) through it: it can't give a behaviour its values,
+    and it can't go after `for`, as `d`.
+
+### A pattern that calls itself
+
+```
+pattern cascade(x: nat, y: nat) is
+  cell(x, y)
+    | cascade(x: x1, y: y1)
+        for cell(x: x1, y: y1) in all(around(x, y, state: .init))
+        where none(around(x, y, mine: true))
+```
+
+"The cell, and the cascade from each `.init` cell around it, if it has no mines around it": what one click
+opens in minesweeper.
+
+- **Each call is gone into once.** `around(x, y)` holds the cell itself, and the cells around it have it
+  around them too, so the calls go round in circles. A call with the same values as one already gone into
+  adds nothing, and what all of them give together is the pattern's elements: a flood fill. It's how SQL's
+  `WITH RECURSIVE ... UNION` ends.
+- **Only as the whole result of a comprehension:** `cascade(x: x1, y: y1) for ...`. Not in its `all(...)`
+  or `where`, not narrowed (`cascade(...) & p for ...`), and that comprehension isn't joined with `&`.
+- **Each argument is a name its `for` reads, or the pattern's own parameter unchanged**, and none is left
+  out. So every call has values from the page, and there are only so many: `cascade(x: x1 + 1, ...)` could
+  go on forever, so it's an error.
+- **Only itself:** a pattern that gets back to itself through another one is an error.
+
 ### Reading values back
 
 Matching a pattern against the page can also fill in its parameters. That's where
@@ -329,7 +390,7 @@ a behaviour's values come from, and the names in a `for`.
 - A parameter can only be read back if it goes **straight to an attribute or
   text**.
   `around` uses `x - 1`, so it can't be used to read values. That's why
-  `empty_cells_open_their_neighbours` reads `x` and `y` through `cell`.
+  `cascade` reads `x1` and `y1` through `cell`.
 - A parameter used in several places must have the **same value** in all of them
   (unification).
 - What's read is the set of **distinct values**, not elements. Identical sets are
@@ -343,7 +404,7 @@ a behaviour's values come from, and the names in a `for`.
 - `none(p)`: no element matches `p`. This is the way to say "all":
   "every neighbour is open" is written as "no neighbour is not open".
   - There's no "not" yet, so "not open" has to list the other cases:
-    `none(around(x, y, state: .init)) and none(around(x, y, state: .flagged))`.
+    `none(around(x, y, state: .init | .flagged))`.
     A case added to the enum later has to be added here too.
 - `len(p) == len(q)`, `len(p) == 3`: how many elements match. Each element counts
   once, however many ways it matches. `len` goes on the left, and it can
@@ -514,11 +575,12 @@ page, and `input` is an input.
 - If a behaviour *starts* by calling another with its own values, that
   behaviour's `where` is part of its own, so it only picks values the other one
   accepts.
-- Don't write a cascade as a recursive call. It holds in every state, so write it
-  as an invariant over the page: "every open cell with no mines around it has no
-  `init` cells around it" covers the whole chain, because each opened cell is
-  checked too. It stops where there are mines around. If a rule only holds right
-  after one action, use a `for` over the page in that behaviour instead.
+- Don't write a cascade as a behaviour calling itself: each call acts again. Describe what it
+  reaches as a [pattern that calls itself](#a-pattern-that-calls-itself), keep it with
+  `region := all(...)` before the action, and check it after, as `open_empty` does above.
+  - Not as an invariant: one only sees the page now, and the page can't tell a cell the
+    cascade missed from one it rightly left alone. In minesweeper, a flagged cell the cascade
+    went around, unflagged later, looks just like a cell it should have opened.
 
 ## Statements
 
@@ -532,6 +594,7 @@ page, and `input` is an input.
 | `keypress .key` | Press a key. |
 | `assert cond` | Fail the test if `cond` is false. |
 | `for d in all(p) where cond { ... }` | Run the block for each set of values `d` reads from the elements matching `p`. The `where` is optional. |
+| `name := all(p)` | Keep the elements matching `p` as they are now, to go through later with `for d in name`. |
 | `match name { .case { ... } }` | Run the block for the case `name` is. |
 | `within p { ... }` | Run the block, looking only inside the one element matching `p`. |
 | `name(args)` | Call another behaviour. |
@@ -599,7 +662,8 @@ the `<body>`.
 - `all(p)` reads the page **when it's reached** (after any earlier actions) and
   gives a list of snapshots. A snapshot holds an element's attributes and text at that
   moment. Actions in the block don't change the list.
-- `all(p)` only goes after `in`. It can't be named or passed around.
+- `all(p)` only goes after `in`, or after `name :=` (see [Snapshots](#snapshots-name--allp)). It can't be
+  passed around.
 - `for d in all(p)` reads values out of each snapshot through `d`, a pattern
   call, e.g. `for cell(x: x1, y: y1) in all(around(x, y))`.
   - The names in `d` are **new names**, filled from the snapshot,
@@ -609,6 +673,34 @@ the `<body>`.
     (see [Reading values back](#reading-values-back)).
   - If a snapshot doesn't fit `d` (e.g. it's missing `data-x`), the spec fails
     at that line.
+
+### Snapshots: `name := all(p)`
+
+```
+behaviour toggle_flag(x: nat, y: nat, state: State)
+  where some(cell(x, y, state))
+    and none(cell(x, y, state: .open))
+{
+  board := all(cell())
+  right click cell(x, y)
+  for cell(x: x1, y: y1, state: s) in board where (x1, y1) != (x, y) {
+    assert some(cell(x: x1, y: y1, state: s))
+  }
+}
+```
+
+`board` keeps the elements matching `p` **as they are when it's reached**, so a behaviour can say what an
+action changed: here, that no other cell did.
+
+- `for d in board` goes through them, as a statement or [in a condition](#for-in-a-condition), with the
+  same rules as `for d in all(p)`. The values `d` reads are what the elements had then. A `where` and
+  the block look at the page as it is now.
+- An element the app removed since is still in it.
+- It's a name, made where it's written, for the rest of its block. Reusing one already in scope is an error.
+- It only goes after `in`: `some(board)`, `click board` and `cell(x: board)` are errors.
+- Only in a behaviour. An invariant never acts, so there's nothing to compare.
+- **\* Not a final design.** Each element is copied whole, with everything inside it, since what's read
+  from it later can look inside. That could be slow on a big page.
 
 ### `match`
 
@@ -684,10 +776,11 @@ invariant cells_are_unique(x: nat, y: nat)
 
 ### Making a new name vs using one
 
-- **New names are made in exactly two places:**
+- **New names are made in exactly three places:**
   - pattern, behaviour and invariant parameters,
   - the names in the pattern on the left of a `for ... in`, as a statement or in a
-    [condition](#for-in-a-condition).
+    [condition](#for-in-a-condition),
+  - a [snapshot](#snapshots-name--allp): `name := all(p)`.
 - **Everywhere else, a name is a use.** `cell(x: x1, y: y1)` means the cell
   at the existing `x1, y1`. A name that hasn't been made yet is an error.
 - **Reusing a name that's already in scope (shadowing) is an error.**
@@ -747,7 +840,7 @@ to build a state for it: the walks get there. `examples/tickets.spec` is written
   seed: it fails, and shrinks, the same way. Run it after a fix.
 - An invariant that breaks fails the behaviour that was running too. One broken on page
   load only fails itself.
-- `never checked` lists every `?`, with the enum case: `chord(input: .spacebar)`. For a behaviour,
+- `never checked` lists every `?`, with the enum case: `chord_mine(input: .spacebar)`. For a behaviour,
   its `where` never held when a walk could pick it, and no other behaviour got to its end by
   calling it. For an invariant, nothing on any page matched its `where`. It counts as a
   failure: otherwise an app with an empty page would pass.
@@ -796,9 +889,10 @@ None of this is part of the language.
 - `drag` in apps that follow mouse or pointer events.
 - Failing a walk when reading a text could give several answers.
 - Seeding the app's other randomness: `Date.now()`, `crypto.getRandomValues`.
-- Comparing the page before and after an action (`old(...)`).
+- Snapshots copy each element whole (see [Snapshots](#snapshots-name--allp)): a faster way to keep them.
 - Other keys for `keypress` (letters, digits), and modifiers (ctrl, shift).
 - A "not" for conditions.
+- A pattern that calls itself anywhere but as the whole result of a comprehension, or through another one.
 - Candidates from several `some(...)` clauses: today one has to read every
   parameter.
 - Values in the pattern after `for`, not just new names.

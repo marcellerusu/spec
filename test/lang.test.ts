@@ -146,6 +146,65 @@ describe('compile errors', () => {
     assert.doesNotThrow(() => compile(`behaviour b() where some((<a /> | <div />) & <div />) {}`))
   })
 
+  test('several values for a pattern argument, a | b', () => {
+    assert.doesNotThrow(() => compile(HEADER + `behaviour b(x: nat, y: nat) where some(cell(x, y, state: .init | .flagged)) {}`))
+    assert.doesNotThrow(() => compile(HEADER + `behaviour b(x: nat) where some(cell(x, y: x | x + 1 | 3)) {}`))
+    fails(`behaviour b() where some(cell(state: .init | 3)) {}`, /`state` is a State, got 3/)
+    fails(`behaviour b() where some(cell(state: .init | _)) {}`, /`_` is already any value/)
+    fails(`behaviour b() where some(cell(x: 1..3 | 5)) {}`, /`x` is a nat, got a range/)
+    fails(`behaviour b(x: nat, y: nat) where some(cell(x | y)) {}`, /this argument needs a label/)
+    fails(`behaviour b() where some(<any data-x={1 | 2} />) {}`, /can only be a pattern's argument/)
+    fails(`behaviour b() { assert some(for cell(x: a | c) in all(cell())) }`, /each argument is a new name or _/)
+    fails(`behaviour c(x: nat) {} behaviour b() { c(x: 1 | 2) }`, /a behaviour argument is one value, not several/)
+    // read only when every alternative reads it, as with p | q
+    assert.deepEqual(compile(HEADER + `behaviour b(x: nat, y: nat) where some(cell(x: x | y)) {}`).b.generated, [{ name: 'x', type: 'nat' }, { name: 'y', type: 'nat' }])
+    fails(`invariant i(x: nat, y: nat) where some(cell(x: x | y)) {}`, /takes every parameter \(x, y\)/)
+  })
+
+  test('a comprehension, p for d in all(q) where cond, asks the page, so it only goes where the page is asked', () => {
+    const C = `cell(x: x1) for cell(x: x1) in all(cell())`
+    assert.doesNotThrow(() => compile(HEADER + `pattern c is ${C} behaviour b() { assert some(c) and len(${C}) == len(c) r := all(c) for cell(y: y1) in all(c) {} }`))
+    fails(`behaviour b() where some(<div>{${C}}</div>) {}`, /a comprehension \(p for \.\.\.\) asks the page/)
+    fails(`pattern c is ${C} behaviour b() { click c }`, /a comprehension \(p for \.\.\.\) asks the page/)
+    fails(`behaviour b() where some((${C}) & (${C})) {}`, /& can only join a comprehension with patterns/)
+    fails(`pattern c(x: nat) is cell(x) for cell(y: y1) in all(cell()) behaviour b() { for c(x: a) in all(cell()) {} }`, /`c` is a comprehension: read through a pattern/)
+    // an action's target can't be one, so a for after it is the next statement
+    assert.doesNotThrow(() => compile(HEADER + `behaviour b() { click cell(x: 1) for cell(x: x1) in all(cell()) {} hover cell(x: 2) }`))
+    // values aren't read back through one: x isn't read from the page, so it's an input
+    assert.deepEqual(compile(HEADER + `behaviour b(x: nat) where some(cell(x) for cell(y: y1) in all(cell())) {}`).b.generated, [{ name: 'x', type: 'nat' }])
+  })
+
+  test('a pattern calls itself only as the whole result of a comprehension, with names for arguments', () => {
+    const CASCADE = `pattern cascade(x: nat, y: nat) is
+      cell(x, y) | cascade(x: x1, y: y1) for cell(x: x1, y: y1) in all(around(x, y, state: .init)) where none(around(x, y, mine: true))`
+    assert.doesNotThrow(() => compile(HEADER + CASCADE + ` behaviour b() { r := all(cascade(x: 1, y: 2)) assert some(cascade(x: 0, y: 0)) }`))
+    fails(`pattern c(x: nat) is cell(x) | c(x)`, /`c` can only call itself as the whole result of a comprehension/)
+    fails(`pattern c(x: nat) is cell(x) | (c(x: x1) & cell()) for cell(x: x1) in all(cell())`, /can only call itself as the whole result/)
+    fails(`pattern c(x: nat) is cell(x) | cell(x: x1) for cell(x: x1) in all(cell()) where some(c(x: x1))`, /can only call itself as the whole result/)
+    fails(`pattern c(x: nat) is cell(x) | cell(x: x1) for cell(x: x1) in all(c(x))`, /can only call itself as the whole result/)
+    fails(`pattern c(x: nat) is cell(x) | cell(state: .init) & c(x: x1) for cell(x: x1) in all(cell())`, /the comprehension that calls `c` can't be joined with &/)
+    fails(`pattern c(x: nat) is cell(x) | c(x: x1 + 1) for cell(x: x1) in all(cell())`, /`c` calls itself with `x` being something else than a name its for reads \(x1\) or its own `x`/)
+    fails(`pattern c(x: nat, y: nat) is cell(x, y) | c(x: y, y: x1) for cell(x: x1) in all(cell())`, /calls itself with `x` being something else/)
+    fails(`pattern c(x: nat, y: nat) is cell(x, y) | c(x: x1) for cell(x: x1) in all(cell())`, /c\(x, y\) needs a value for `y`/)
+    fails(`pattern a(x: nat) is b(x) pattern b(x: nat) is cell(x) | a(x)`, /`a` calls itself through `b`: a pattern can only call itself directly/)
+    // own parameters unchanged are fine
+    assert.doesNotThrow(() => compile(HEADER + `pattern c(x: nat, y: nat) is cell(x, y) | c(x, y: y1) for cell(y: y1) in all(cell(x))`))
+  })
+
+  test('name := all(p): a snapshot, only used after in, in the rest of its block', () => {
+    assert.doesNotThrow(() => compile(HEADER + `behaviour b() { r := all(cell()) for cell(x: x1) in r {} assert some(for cell(x: x1) in r) }`))
+    fails(`behaviour b() { r := all(cell()) r := all(cell()) }`, /`r` is already defined/)
+    fails(`behaviour b(x: nat) where some(cell(x)) { x := all(cell()) }`, /`x` is already defined/)
+    fails(`behaviour b() { r := all(cell()) assert some(r) }`, /`r` is a snapshot: it can only go after `in`/)
+    fails(`behaviour b() { r := all(cell()) click r }`, /`r` is a snapshot/)
+    fails(`behaviour b() { r := all(cell()) assert some(cell(x: r)) }`, /got the snapshot `r`/)
+    fails(`behaviour b() { for cell(x: x1) in r {} r := all(cell()) }`, /unknown name `r`/)
+    fails(`behaviour b() { for cell(x: x1) in all(cell()) { r := all(cell()) } for cell(x: x2) in r {} }`, /unknown name `r`/)
+    fails(`behaviour b() { for cell(x: x1) in cell {} }`, /`cell` isn't a snapshot: write all\(cell\)/)
+    fails(`behaviour b() { r := cell() }`, /expected "all"/)
+    fails(`invariant i() { r := all(cell()) }`, /an invariant can only contain/)
+  })
+
   test('a value is read through | only if every alternative reads it', () => {
     const P = `pattern either(x: nat, y: nat) is <a data-x={x} data-y={y} /> | <b data-x={x} />`
     assert.deepEqual(compile(`${P} behaviour b(x: nat, y: nat) where some(either(x, y)) {}`).b.generated, [{ name: 'y', type: 'nat' }])

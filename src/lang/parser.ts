@@ -20,10 +20,15 @@ export type Expr = Pos &
     | { k: 'jsx'; el: Jsx }
     | { k: 'and'; parts: Expr[] } // p & q
     | { k: 'or'; parts: Expr[] } // p | q
+    | { k: 'oneOf'; parts: Expr[] } // a | b as a pattern's argument: the pattern with each value in turn
+    | { k: 'comp'; result: Expr; read: Expr; all: Source; where: Cond[] } // result for read in all(all) where cond
     | { k: 'tuple'; items: Expr[] } // (a, b): only compared
   )
 
 export type Arg = Pos & { label?: string; value: Expr }
+
+/** What a `for` goes through: `all(p)`, or a snapshot made earlier with `name := all(p)`. */
+export type Source = Expr | (Pos & { k: 'snapshot'; name: string })
 
 export type Jsx = Pos & {
   tag: string
@@ -40,7 +45,7 @@ export type Param = Pos & { name: string; type: string; range?: { lo: number; hi
  */
 export type Matches =
   | Expr
-  | (Pos & { k: 'for'; read: Expr; all: Expr; where: Cond[] })
+  | (Pos & { k: 'for'; read: Expr; all: Source; where: Cond[] })
   | (Pos & { k: 'forRange'; name: string; range: Expr; where: Cond[] })
 
 export type Cond = Pos &
@@ -57,7 +62,8 @@ export type Stmt = Pos &
     | { k: 'type'; text: Expr; pattern: Expr } // text: a string literal, or a name
     | { k: 'keypress'; key: string }
     | { k: 'assert'; conds: Cond[] }
-    | { k: 'for'; read: Expr; all: Expr; where: Cond[]; body: Stmt[] } // for read in all(all)
+    | { k: 'for'; read: Expr; all: Source; where: Cond[]; body: Stmt[] } // for read in all(all), or in a snapshot
+    | { k: 'let'; name: string; all: Expr } // name := all(all): the elements as they are now
     | { k: 'within'; pattern: Expr; body: Stmt[] }
     | { k: 'call'; name: string; args: Arg[] }
     | { k: 'match'; name: string; arms: (Pos & { name: string; body: Stmt[] })[] }
@@ -216,10 +222,17 @@ export function parse(src: string): Decl[] {
     if (overRange()) err(`a for over a range only goes in a condition: some(for ...), none(for ...) or len(for ...)`)
     const read = expr()
     eat('in')
-    eat('all')
-    eat('(')
-    const all = expr()
-    eat(')')
+    const t = peek()
+    let all: Source
+    if (t.t === 'ident' && !KEYWORDS.has(t.v) && !is('(', 1)) {
+      i++
+      all = { k: 'snapshot', name: t.v as string, line: t.line }
+    } else {
+      eat('all')
+      eat('(')
+      all = expr()
+      eat(')')
+    }
     return { read, all, where: maybe('where') ? conds() : [] }
   }
 
@@ -247,22 +260,23 @@ export function parse(src: string): Decl[] {
   function stmt(): Stmt {
     const t = peek()
     const line = t.line
-    if (maybe('click')) return { k: 'press', button: 'click', pattern: expr(), line }
+    // an action's target can't be a comprehension, so a `for` after it is the next statement
+    if (maybe('click')) return { k: 'press', button: 'click', pattern: target(), line }
     if (is('right') && is('click', 1)) {
       i += 2
-      return { k: 'press', button: 'right click', pattern: expr(), line }
+      return { k: 'press', button: 'right click', pattern: target(), line }
     }
-    if (maybe('hover')) return { k: 'press', button: 'hover', pattern: expr(), line }
+    if (maybe('hover')) return { k: 'press', button: 'hover', pattern: target(), line }
     if (maybe('drag')) {
-      const pattern = expr()
+      const pattern = target()
       eat('to') // only means something here, so it isn't reserved
-      return { k: 'drag', pattern, to: expr(), line }
+      return { k: 'drag', pattern, to: target(), line }
     }
     if (maybe('type')) {
       const text = peek()
       if (text.t !== 'str' && (text.t !== 'ident' || KEYWORDS.has(text.v)))
         err(`expected the text to type (a string or a variable), e.g. type "hello" <input />, found ${show(text)}`)
-      return { k: 'type', text: typedText(), pattern: expr(), line }
+      return { k: 'type', text: typedText(), pattern: target(), line }
     }
     if (maybe('keypress')) {
       if (!is('.')) err(`expected a key, e.g. .space, found ${show(peek())}`)
@@ -271,7 +285,7 @@ export function parse(src: string): Decl[] {
     }
     if (maybe('assert')) return { k: 'assert', conds: conds(), line }
     if (maybe('for')) return { k: 'for', ...forHead(), body: block(), line }
-    if (maybe('within')) return { k: 'within', pattern: expr(), body: block(), line }
+    if (maybe('within')) return { k: 'within', pattern: target(), body: block(), line }
     if (maybe('match')) {
       const name = newName('the name of an enum value')
       const arms: (Stmt & { k: 'match' })['arms'] = []
@@ -282,6 +296,15 @@ export function parse(src: string): Decl[] {
         arms.push({ name: ident('an enum case'), body: block(), line })
       }
       return { k: 'match', name, arms, line }
+    }
+    if (t.t === 'ident' && is(':=', 1)) {
+      const name = newName('a name')
+      i++
+      eat('all')
+      eat('(')
+      const all = expr()
+      eat(')')
+      return { k: 'let', name, all, line }
     }
     if (t.t === 'ident' && !KEYWORDS.has(t.v) && is('(', 1)) {
       i += 2
@@ -301,9 +324,38 @@ export function parse(src: string): Decl[] {
     if (peek().t === 'ident' && is(':', 1)) {
       const label = ident()
       i++
-      return { label, value: expr(), line }
+      return { label, value: argValue(), line }
     }
-    return { value: expr(), line }
+    return { value: argValue(), line }
+  }
+
+  // a pattern an action acts on: no comprehension, so `click cell(x, y)` followed by a `for` statement reads as two
+  let comps = true
+  function target(): Expr {
+    const was = comps
+    comps = false
+    try {
+      return expr()
+    } finally {
+      comps = was
+    }
+  }
+
+  // `result for d in all(p) where cond`: the `for` takes the one pattern right before it, so it binds tighter than & and |
+  function comprehension(result: Expr): Expr {
+    if (!comps || !is('for')) return result
+    const line = peek().line
+    i++
+    return { k: 'comp', result, ...forHead(), line }
+  }
+
+  // a parameter only holds values, so here `|` is between values: `state: .init | .closed`
+  function argValue(): Expr {
+    const first = both()
+    if (!is('|')) return first
+    const parts = [first]
+    while (maybe('|')) parts.push(both())
+    return { k: 'oneOf', parts, line: first.line }
   }
 
   // `|` binds loosest, then `&`. Both sides have to be patterns.
@@ -328,7 +380,7 @@ export function parse(src: string): Decl[] {
   }
 
   // a name may still turn out not to be a pattern: compile.ts checks that
-  const isPatternLike = (e: Expr) => e.k === 'jsx' || e.k === 'call' || e.k === 'name' || e.k === 'and' || e.k === 'or'
+  const isPatternLike = (e: Expr) => e.k === 'jsx' || e.k === 'call' || e.k === 'name' || e.k === 'and' || e.k === 'or' || e.k === 'comp'
   function patternOnly(parse: () => Expr): Expr {
     const t = peek()
     const e = parse()
@@ -379,10 +431,10 @@ export function parse(src: string): Decl[] {
     const line = t.line
     if (t.t === 'num') return i++, { k: 'num', v: t.v, line }
     if (t.t === 'str') return i++, { k: 'str', v: t.v, line }
-    if (is('<')) return { k: 'jsx', el: jsx(), line }
+    if (is('<')) return comprehension({ k: 'jsx', el: jsx(), line })
     if (maybe('(')) {
       const e = expr()
-      if (!maybe(',')) return eat(')'), parened.add(e), e
+      if (!maybe(',')) return eat(')'), parened.add(e), isPatternLike(e) ? comprehension(e) : e
       const items = [e, ...list(')', expr)]
       if (items.length < 2) err(`a tuple has at least two values: (a, b)`, t)
       return { k: 'tuple', items, line }
@@ -394,7 +446,7 @@ export function parse(src: string): Decl[] {
       if (name === '_') return { k: 'any', line }
       if (name === 'true' || name === 'false') return { k: 'bool', v: name === 'true', line }
       if (KEYWORDS.has(name)) err(`expected a value, found the reserved word \`${name}\``, t)
-      if (maybe('(')) return { k: 'call', name, args: list(')', arg), line }
+      if (maybe('(')) return comprehension({ k: 'call', name, args: list(')', arg), line })
       if (maybe('.')) return { k: 'case', type: name, name: ident('an enum case'), line }
       return { k: 'name', name, line }
     }
@@ -413,7 +465,7 @@ export function parse(src: string): Decl[] {
         if (peek().t === 'str') value = { k: 'str', v: toks[i++].v as string, line }
         else {
           eat('{')
-          value = expr()
+          value = argValue() // a value, so `{1 | 2}` gets the same message as anywhere else a value can't be several
           eat('}')
         }
       }

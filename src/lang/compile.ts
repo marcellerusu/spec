@@ -6,9 +6,9 @@
 // labels, types and expressions are reported before anything runs.
 
 import { display, isVar, readsOf, varsOf, type Any, type Kind, type Pattern, type PNode, type Range, type Text, type Value, type Var } from '../pattern.ts'
-import { isKey, KEYS, type Behaviour, type Generated, type Invariant, type Command, type Cond, type Matches, type Where } from '../commands.ts'
+import { isKey, isQuery, KEYS, Snapshot, type Behaviour, type Query, type Generated, type Invariant, type Command, type Cond, type Matches, type Where } from '../commands.ts'
 import { SpecSyntaxError } from './lexer.ts'
-import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Matches as MatchesAst, type Param, type Stmt } from './parser.ts'
+import { parse, type Arg, type Cond as CondAst, type Decl, type Expr, type Jsx, type Matches as MatchesAst, type Param, type Source, type Stmt } from './parser.ts'
 
 export class SpecError extends Error {
   constructor(message: string, readonly line: number) {
@@ -22,8 +22,8 @@ class NotNat extends SpecError {}
 class EnumVal {
   constructor(readonly type: string, readonly name: string) {}
 }
-type PatVal = { pattern: Pattern }
-type Val = number | string | boolean | EnumVal | Var | Any | Range | PatVal
+type PatVal = { pattern: Pattern | Query }
+type Val = number | string | boolean | EnumVal | Var | Any | Range | PatVal | Snapshot
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 const isAny = (v: unknown): v is Any => isObj(v) && '$any' in v
@@ -47,7 +47,7 @@ function namesOf(ast: object): string[] {
     const walk = (x: unknown) => {
       if (Array.isArray(x)) x.forEach(walk)
       else if (isObj(x)) {
-        if (x.k === 'name') all.add(x.name as string)
+        if (x.k === 'name' || x.k === 'snapshot') all.add(x.name as string)
         Object.values(x).forEach(walk)
       }
     }
@@ -92,8 +92,11 @@ class Compiler {
   behaviours = new Map<string, Behaviour>()
   invariants = new Map<string, Invariant>()
   dry = false
+  // the patterns that call themselves, and those being built by the dry run
+  recursive = new Set<string>()
+  expanding = new Set<string>()
   // what each piece of syntax compiled to, by its key
-  compiledPatterns = new Map<string, Pattern>()
+  compiledPatterns = new Map<string, Pattern | Query>()
   compiledConds = new Map<string, Cond>()
 
   constructor(
@@ -127,6 +130,7 @@ class Compiler {
         this.kind(p)
       }
     }
+    this.checkRecursion()
     for (const d of this.decls.values())
       if (d.k === 'invariant') this.invariants.set(d.name, this.invariant(d))
       else this.behaviours.set(d.name, this.behaviour(d))
@@ -139,6 +143,73 @@ class Compiler {
     }
     this.dry = false
     return Object.fromEntries([...this.behaviours, ...this.invariants])
+  }
+
+  // ---- recursion ------------------------------------------------------------
+
+  // A pattern can call itself only as the whole result of a comprehension, each argument a name its `for` reads or its
+  // own parameter unchanged: then every call has values from the page, so there are only so many, and each is expanded
+  // once. It can't reach itself through another pattern.
+  checkRecursion() {
+    // the patterns a piece of syntax calls: by name with (...), or a constant by its name
+    const calls = (ast: object) => {
+      const found = new Set<string>()
+      const walk = (x: unknown) => {
+        if (Array.isArray(x)) x.forEach(walk)
+        else if (isObj(x)) {
+          if ((x.k === 'call' || (x.k === 'name' && this.patterns.get(x.name as string)?.params.length === 0)) && this.patterns.has(x.name as string))
+            found.add(x.name as string)
+          Object.values(x).forEach(walk)
+        }
+      }
+      walk(ast)
+      return found
+    }
+    const graph = new Map([...this.patterns.values()].map((d) => [d.name, calls(d.body)]))
+    for (const d of this.patterns.values()) {
+      // through others: a path back to `d` that starts with another pattern
+      const seen = new Set<string>()
+      const reaches = (from: string, path: string[]): string[] | undefined => {
+        for (const next of graph.get(from) ?? []) {
+          if (next === d.name) return path
+          if (next === from || seen.has(next)) continue
+          seen.add(next)
+          const found = reaches(next, [...path, next])
+          if (found) return found
+        }
+      }
+      for (const first of graph.get(d.name) ?? []) {
+        if (first === d.name) continue
+        const path = seen.has(first) ? undefined : (seen.add(first), reaches(first, [first]))
+        if (path) throw new SpecError(`\`${d.name}\` calls itself through ${path.map((n) => `\`${n}\``).join(', then ')}: a pattern can only call itself directly`, d.line)
+      }
+      if (graph.get(d.name)?.has(d.name)) {
+        this.recursive.add(d.name)
+        this.selfCalls(d)
+      }
+    }
+  }
+
+  // each call `d` makes to itself: the whole result of a comprehension, not under &, with names for arguments
+  selfCalls(d: PatternDecl) {
+    const walk = (x: unknown, parent: Record<string, unknown> | undefined, underAnd: boolean) => {
+      if (Array.isArray(x)) return x.forEach((y) => walk(y, parent, underAnd))
+      if (!isObj(x)) return
+      if ((x.k === 'call' || x.k === 'name') && x.name === d.name) {
+        const comp = parent?.k === 'comp' && parent.result === x ? (parent as Expr & { k: 'comp' }) : undefined
+        if (!comp) throw new SpecError(`\`${d.name}\` can only call itself as the whole result of a comprehension: ${d.name}(...) for d in all(...)`, x.line as number)
+        if (underAnd) throw new SpecError(`the comprehension that calls \`${d.name}\` can't be joined with &: narrow what goes in its all(...) instead`, x.line as number)
+        const read = comp.read.k === 'call' ? comp.read.args.flatMap((a) => (a.value.k === 'name' ? [a.value.name] : [])) : []
+        const args = x.k === 'call' ? (x.args as Arg[]) : []
+        for (const { p, a } of this.args(d.name, d.params, args, x.line as number, true)) {
+          const v = a.value
+          if (v.k !== 'name' || !(read.includes(v.name) || v.name === p.name))
+            throw new SpecError(`\`${d.name}\` calls itself with \`${p.name}\` being something else than a name its for reads (${read.join(', ') || 'none'}) or its own \`${p.name}\`: then the calls could go on forever`, a.line)
+        }
+      }
+      for (const v of Object.values(x)) walk(v, x.k ? x : parent, underAnd || x.k === 'and')
+    }
+    walk(d.body, undefined, false)
   }
 
   // ---- types ----------------------------------------------------------------
@@ -176,6 +247,7 @@ class Compiler {
     if (isVar(v)) return `a value read from the page`
     if (isAny(v)) return '_'
     if (isPat(v)) return 'a pattern'
+    if (v instanceof Snapshot) return `the snapshot \`${v.name}\``
     if (isRange(v)) return 'a range'
     return JSON.stringify(v)
   }
@@ -223,7 +295,7 @@ class Compiler {
         const v = vars.get(e.name)
         if (v !== undefined) return v
         const p = this.patterns.get(e.name)
-        if (p && !p.params.length) return { pattern: this.pattern(p.body, new Map()) }
+        if (p && !p.params.length) return { pattern: this.found(p.body, new Map()) }
         if (p) throw new SpecError(`pattern \`${e.name}\` takes arguments: ${e.name}(${p.params.map((p) => p.name).join(', ')})`, e.line)
         throw new SpecError(`unknown name \`${e.name}\``, e.line)
       }
@@ -251,9 +323,13 @@ class Compiler {
       case 'and':
         return { pattern: this.and(e.parts, vars, e.line) }
       case 'or':
-        return { pattern: e.parts.flatMap((p) => this.pattern(p, vars)) }
+        return { pattern: this.union(e.parts.map((p) => this.found(p, vars))) }
+      case 'comp':
+        return { pattern: this.comprehension(e, vars) }
       case 'tuple':
         throw new SpecError(`a tuple can only be compared: (a, b) == (c, d)`, e.line)
+      case 'oneOf':
+        throw new SpecError(`several values, a | b, can only be a pattern's argument`, e.line)
     }
   }
 
@@ -265,11 +341,21 @@ class Compiler {
     throw new SpecError(`${what} needs numbers, got ${this.describe(v)}`, e.line)
   }
 
+  // a pattern, which is about each element alone: what an action acts on, and what's inside a literal
   pattern(e: Expr, vars: Map<string, Val>): Pattern {
+    const p = this.found(e, vars)
+    if (isQuery(p)) throw new SpecError(`a comprehension (p for ...) asks the page, so it can only go in some(...), none(...), len(...) or all(...)`, e.line)
+    return p
+  }
+
+  // a pattern, or a query (a comprehension, or something made with one): what conditions and all(...) look at
+  found(e: Expr, vars: Map<string, Val>): Pattern | Query {
     return this.cached(this.compiledPatterns, e, vars, () => {
       // patterns aren't values, so a variable with the same name is something else
+      if (e.k === 'name' && vars.get(e.name) instanceof Snapshot)
+        throw new SpecError(`\`${e.name}\` is a snapshot: it can only go after \`in\`, e.g. for cell(x: x1) in ${e.name}`, e.line)
       const constant = e.k === 'name' ? this.patterns.get(e.name) : undefined
-      if (constant && !constant.params.length) return this.pattern(constant.body, new Map())
+      if (constant && !constant.params.length) return this.found(constant.body, new Map())
       const v = this.expr(e, vars)
       if (!isPat(v)) throw new SpecError(`expected a pattern, got ${this.describe(v)}`, e.line)
       return v.pattern
@@ -279,7 +365,8 @@ class Compiler {
   // what `build` makes of `ast`, built once for each set of values of the names it uses: none of it depends on the
   // page, and a run compiles the same pieces with the same values over and over. (The dry run builds everything, to check it.)
   cached<T>(cache: Map<string, T>, ast: object, vars: Map<string, Val>, build: () => T): T {
-    if (this.dry) return build()
+    // a snapshot is made afresh each time a behaviour runs, so what uses one is built afresh too
+    if (this.dry || namesOf(ast).some((name) => vars.get(name) instanceof Snapshot)) return build()
     const key = keyOf(ast, vars)
     let built = cache.get(key)
     if (built === undefined) cache.set(key, (built = build()))
@@ -310,28 +397,82 @@ class Compiler {
     })
   }
 
-  call(name: string, args: Arg[], vars: Map<string, Val>, line: number): Pattern {
+  call(name: string, args: Arg[], vars: Map<string, Val>, line: number): Pattern | Query {
     const d = this.patterns.get(name)
     if (!d) throw new SpecError(this.decls.has(name) ? `\`${name}\` is ${this.decls.get(name)!.k === 'invariant' ? 'an invariant' : 'a behaviour'}, not a pattern` : `unknown pattern \`${name}\``, line)
-    const inner = new Map<string, Val>()
+    // `state: .init | .closed` is the pattern with each value in turn, as its alternatives: with several, every combination
+    let ways = [new Map<string, Val>()]
     for (const { p, a } of this.args(name, d.params, args, line)) {
-      const v = this.expr(a.value, vars, p)
-      this.check(v, p, a.line, name)
-      inner.set(p.name, v)
+      const values = (a.value.k === 'oneOf' ? a.value.parts : [a.value]).map((part) => {
+        if (a.value.k === 'oneOf' && part.k === 'any') throw new SpecError(`\`_\` is already any value, so it can't be one of several`, part.line)
+        const v = this.expr(part, vars, p)
+        this.check(v, p, part.line, name)
+        return v
+      })
+      ways = ways.flatMap((inner) => values.map((v) => new Map(inner).set(p.name, v)))
     }
-    return this.pattern(d.body, inner)
+    if (!this.recursive.has(name)) return this.union(ways.map((inner) => this.found(d.body, inner)))
+    // a pattern that calls itself: each call is tagged with its arguments, so the runner expands each one once. The dry
+    // run builds every comprehension's result, so there a call inside its own body is left empty, or it would never end
+    if (this.dry && this.expanding.has(name)) return { pattern: [], comps: [], parts: [] }
+    this.expanding.add(name)
+    try {
+      return this.union(ways.map((inner) => {
+        const q = this.found(d.body, inner)
+        return isQuery(q) ? { ...q, call: `${name} ${JSON.stringify([...inner])}` } : q
+      }))
+    } finally {
+      this.expanding.delete(name)
+    }
+  }
+
+  // p | q: a pattern's alternatives, and a query's comprehensions, together. A query that's narrowed, or a call to a
+  // pattern that calls itself, stays whole
+  union(parts: (Pattern | Query)[]): Pattern | Query {
+    if (!parts.some(isQuery)) return (parts as Pattern[]).flat()
+    const queries = parts.filter(isQuery)
+    const plain = queries.filter((q) => !q.only && !q.call)
+    return {
+      pattern: [...parts.filter((p): p is Pattern => !isQuery(p)).flat(), ...plain.flatMap((q) => q.pattern)],
+      comps: plain.flatMap((q) => q.comps),
+      parts: [...plain.flatMap((q) => q.parts), ...queries.filter((q) => q.only || q.call)],
+    }
+  }
+
+  // q & p: the elements of `q` that also match `p`. A pattern gets the constraints of both, and a combination with two
+  // tags is left out; a query's elements are found first, then the ones that don't match `p` are left out
+  narrow(q: Pattern | Query, p: Pattern): Pattern | Query {
+    if (!isQuery(q)) return product(NOTHING, [q, p], merge).filter((n) => n.tags.length <= 1)
+    return { pattern: [], comps: [], parts: [q], only: p }
+  }
+
+  // `result for d in all(list) where cond`, built for each element's values when it's asked
+  comprehension(e: Expr & { k: 'comp' }, vars: Scope): Query {
+    const list = this.source(e.all, vars)
+    const { read, node, binders, bind } = this.reading(e.read, list, vars)
+    const where = (b: Record<string, unknown>) => e.where.map((c) => this.cond(c, bind(b)))
+    const result = (b: Record<string, unknown>) => this.found(e.result, bind(b))
+    if (this.dry) {
+      where(this.standIns(binders))
+      result(this.standIns(binders))
+    }
+    return { pattern: [], comps: [{ list, read, node, where, result, at: this.where(e.line) }], parts: [] }
   }
 
   // one element that matches every part: all their constraints are kept. With alternatives, (p | q) & r is p & r | q & r,
   // and a combination with two tags is left out: it's an error only if that leaves nothing
-  and(parts: Expr[], vars: Map<string, Val>, line: number): Pattern {
-    const ways = product(NOTHING, parts.map((p) => this.pattern(p, vars)), merge)
+  // A comprehension can be one of the parts: the rest narrow what it gives
+  and(parts: Expr[], vars: Map<string, Val>, line: number): Pattern | Query {
+    const found = parts.map((p) => this.found(p, vars))
+    const queries = found.filter(isQuery)
+    if (queries.length > 1) throw new SpecError(`& can only join a comprehension with patterns, not with another comprehension`, line)
+    const ways = product(NOTHING, found.filter((p): p is Pattern => !isQuery(p)), merge)
     const possible = ways.filter((n) => n.tags.length <= 1)
     if (!possible.length) {
       const tags = ways[0].tags
       throw new SpecError(`this can never match: one element can't be both ${tags.map((t) => `<${t}>`).join(' and ')}`, line)
     }
-    return possible
+    return queries.length ? this.narrow(queries[0], possible) : possible
   }
 
   // a child with alternatives makes an alternative of the whole literal for each
@@ -377,13 +518,14 @@ class Compiler {
     const somes: { cond: CondAst; pattern: Expr; node: Pattern; read: Set<string> }[] = []
     for (const c of d.where) {
       if (c.k !== 'some' || c.pattern.k === 'for' || c.pattern.k === 'forRange') continue
-      let n: Pattern
+      let n: Pattern | Query
       try {
-        n = this.pattern(c.pattern, asVars)
+        n = this.found(c.pattern, asVars)
       } catch (e) {
         if (e instanceof SpecError && e.message.startsWith('a value read from the page')) continue
         throw e
       }
+      if (isQuery(n)) continue // it asks the page for its elements, so values aren't read back through it
       // (with alternatives, only what every one of them reads)
       somes.push({ cond: c, pattern: c.pattern, node: n, read: new Set(readsOf(n)) })
     }
@@ -503,8 +645,8 @@ class Compiler {
   // a pattern, or `for d in all(p) where cond`: the elements of `p` whose values, read through `d`, pass
   matches(m: MatchesAst, vars: Scope): Matches {
     if (m.k === 'forRange') return this.numbers(m, vars)
-    if (m.k !== 'for') return this.pattern(m, vars)
-    const list = this.pattern(m.all, vars)
+    if (m.k !== 'for') return this.found(m, vars)
+    const list = this.source(m.all, vars)
     const { read, node, binders, bind } = this.reading(m.read, list, vars)
     const where = (b: Record<string, unknown>) => m.where.map((c) => this.cond(c, bind(b)))
     if (this.dry) where(this.standIns(binders))
@@ -554,8 +696,32 @@ class Compiler {
     return conds.reduceRight<Command[]>((inner, c) => [{ kind: 'when', cond: this.cond(c, vars), body: inner, where: this.where(c.line) }], body)
   }
 
+  // `name := all(p)` makes a name for the rest of the block
   block(stmts: Stmt[], s: Scope): Command[] {
-    return stmts.flatMap((st) => this.commands(this.where(st.line), () => this.stmt(st, s)))
+    const out: Command[] = []
+    let scope = s
+    for (const st of stmts) {
+      const where = this.where(st.line)
+      if (st.k !== 'let') {
+        out.push(...this.commands(where, () => this.stmt(st, scope)))
+        continue
+      }
+      if (scope.has(st.name)) throw new SpecError(`\`${st.name}\` is already defined: reusing a name isn't allowed, choose a new one`, st.line)
+      const into = new Snapshot(st.name)
+      out.push(...this.commands(where, () => [{ kind: 'remember', node: this.found(st.all, scope), into, where }]))
+      scope = new Map(scope).set(st.name, into)
+    }
+    return out
+  }
+
+  // what a `for` goes through: the elements of all(p) on the page, or a snapshot's
+  source(src: Source, s: Scope): Pattern | Query | Snapshot {
+    if (src.k !== 'snapshot') return this.found(src, s)
+    const v = s.get(src.name)
+    if (v instanceof Snapshot) return v
+    throw new SpecError(v === undefined && !this.patterns.has(src.name)
+      ? `unknown name \`${src.name}\``
+      : `\`${src.name}\` isn't a snapshot: write all(${src.name}) to go through what matches it now, or make one first with name := all(...)`, src.line)
   }
 
   stmt(st: Stmt, s: Scope): Command[] {
@@ -583,6 +749,7 @@ class Compiler {
         const c: Record<string, unknown> = {}
         for (const { p, a } of this.args(st.name, d.params, st.args, st.line, true)) {
           if (a.value.k === 'any') throw new SpecError(`a behaviour argument can't be _: pass a value`, a.line)
+          if (a.value.k === 'oneOf') throw new SpecError(`a behaviour argument is one value, not several (a | b)`, a.line)
           const v = this.expr(a.value, s, p)
           this.check(v, p, a.line, st.name)
           c[p.name] = v instanceof EnumVal ? v.name : v
@@ -595,6 +762,8 @@ class Compiler {
         return [{ kind: 'within', node: this.pattern(st.pattern, s), body: this.block(st.body, s), where, label: this.label(where) }]
       case 'for':
         return this.forIn(st, s, where)
+      case 'let':
+        throw new Error('`block` makes snapshots')
     }
   }
 
@@ -618,9 +787,9 @@ class Compiler {
 
   // `for d in all(p) where cond { ... }`: the body runs for each element, with the values read through `d`
   forIn(st: Stmt & { k: 'for' }, s: Scope, where: Where): Command[] {
-    const list = this.pattern(st.all, s)
+    const list = this.source(st.all, s)
     const { read, node, binders, labels, bind } = this.reading(st.read, list, s)
-    const fits: Command = { kind: 'assert', cond: { kind: 'fits', node: list, read }, message: `an element in all(...) doesn't fit ${display(read)}`, where }
+    const fits: Command = { kind: 'assert', cond: { kind: 'fits', node: list, read }, message: `an element in ${list instanceof Snapshot ? list.name : 'all(...)'} doesn't fit ${display(read)}`, where }
     const body = (b: Record<string, unknown>): Command[] => {
       const inner = bind(b)
       return this.guarded(st.where, inner, this.block(st.body, inner))
@@ -629,12 +798,12 @@ class Compiler {
     // its line, with the values in place of the new names: `for item(checked: true, hidden: false) in all(item())`
     const name = st.read.k === 'call' ? st.read.name : ''
     const show = (b: Record<string, unknown>) => this.label(where).replace(/^for\s+[^)]*\)/, `for ${this.written(name, binders, b, labels)}`)
-    return [fits, { kind: 'forAll', node, body, where, show }]
+    return [fits, { kind: 'forAll', node, from: Array.isArray(list) ? undefined : list, body, where, show }]
   }
 
   // `d` in `for d in all(p)`, a pattern call with only new names and _: what it reads, `p` and `d` together as one
   // element, the new names, and a copy of the scope with them filled in
-  reading(r: Expr, list: Pattern, s: Scope) {
+  reading(r: Expr, list: Pattern | Snapshot | Query, s: Scope) {
     if (r.k !== 'call') throw new SpecError(`expected a pattern call after \`for\`, e.g. for cell(x: x1, y: y1, _, _) in ...`, r.line)
     const d = this.patterns.get(r.name)
     if (!d) throw new SpecError(`unknown pattern \`${r.name}\``, r.line)
@@ -654,7 +823,9 @@ class Compiler {
     const asVars = new Map<string, Val>(binders.map((b) => [b.name, { $var: b.name, ...this.kind(b) }]))
     let read: Pattern
     try {
-      read = this.call(r.name, args, asVars, r.line)
+      const found = this.call(r.name, args, asVars, r.line)
+      if (isQuery(found)) throw new SpecError(`\`${r.name}\` is a comprehension: read through a pattern that puts each parameter straight into an attribute or text`, r.line)
+      read = found
     } catch (e) {
       if (e instanceof SpecError && e.message.startsWith('a value read from the page'))
         throw new SpecError(`\`${r.name}\` computes with its parameters, so it can't read values back: read through a pattern that puts each parameter straight into an attribute or text`, r.line)
@@ -662,7 +833,8 @@ class Compiler {
     }
     const unread = binders.find((b) => !readsOf(read).includes(b.name))
     if (unread) throw new SpecError(`\`${r.name}\` doesn't read \`${unread.name}\` in every alternative, so it can't be read back through it`, r.line)
-    const node = product(NOTHING, [list, read], merge)
+    // from a snapshot or a query, each element is read as it is: it's one of the elements, so only `read` is left to match
+    const node = Array.isArray(list) ? product(NOTHING, [list, read], merge) : read
     const bind = (b: Record<string, unknown>): Scope => {
       const vars = new Map(s)
       for (const p of binders) vars.set(p.name, this.fromPage(p, b[p.name]))
